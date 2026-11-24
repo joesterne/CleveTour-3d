@@ -25,6 +25,10 @@ import {
   buildGoogle3DCameraPreset,
   computeARFactGeoAltitudePoint,
   buildGoogle3DWalkingCorridorCoordinates,
+  analyzeWordPhoneticProfile,
+  resolveActiveNarrationWord,
+  computeSpeechVisualizerFrame,
+  computeSpatialAudioCoordinates,
 } from './tourLogic';
 import {
   CLEVELAND_LANDMARKS,
@@ -471,6 +475,118 @@ test('buildGoogle3DCameraPreset, computeARFactGeoAltitudePoint, and buildGoogle3
   assert.equal(corridor.length, 6);
   assert.equal(corridor[0].lat, 41.4984);
   assert.equal(corridor[0].altitude, 22);
+});
+
+test('analyzeWordPhoneticProfile, resolveActiveNarrationWord, and computeSpeechVisualizerFrame react to Web Speech API output and pause states', () => {
+  // 1. Phonetic profiling distinguishes vowel-heavy vs fricative-heavy words and punctuation pauses
+  const vowelWord = analyzeWordPhoneticProfile('Ohio');
+  const fricativeWord = analyzeWordPhoneticProfile('skyscrapers.');
+  assert.ok(vowelWord.vowelEnergy > fricativeWord.vowelEnergy);
+  assert.ok(fricativeWord.fricativeEnergy > vowelWord.fricativeEnergy);
+  assert.equal(fricativeWord.isPauseBoundary, true);
+  assert.equal(vowelWord.isPauseBoundary, false);
+
+  const sampleScript = 'Stop 1 on the Cleveland Walking Tour: Terminal Tower rises fifty-two stories.';
+
+  // 2. Live Web Speech API onboundary snapshot takes precedence over cadence fallback
+  const liveResolved = resolveActiveNarrationWord(
+    sampleScript,
+    {
+      charIndex: 38,
+      charLength: 8,
+      elapsedTimeMs: 2100,
+      eventName: 'word',
+      receivedAtMs: 10_000,
+      eventCount: 7,
+    },
+    2100,
+    10_045,
+    1.0
+  );
+  assert.equal(liveResolved.source, 'LIVE_BOUNDARY');
+  assert.equal(liveResolved.word, 'Terminal');
+  assert.equal(liveResolved.charIndex, 38);
+  assert.equal(liveResolved.msSinceBoundary, 45);
+  assert.ok(liveResolved.progress > 0.5 && liveResolved.progress < 0.8);
+
+  // 3. Fallback cadence sync works deterministically when OS voice does not emit onboundary
+  const cadenceEarly = resolveActiveNarrationWord(sampleScript, null, 120, 10_120, 1.0);
+  const cadenceLater = resolveActiveNarrationWord(sampleScript, null, 2400, 12_400, 1.2);
+  assert.equal(cadenceEarly.source, 'CADENCE_SYNC');
+  assert.equal(cadenceEarly.word, 'Stop');
+  assert.ok(cadenceLater.progress > cadenceEarly.progress);
+
+  // 4. Visualizer frame spikes on fresh word boundary and decays cleanly to calm idle when paused
+  const activeFrame = computeSpeechVisualizerFrame({
+    resolvedWord: liveResolved,
+    elapsedMs: 2145,
+    rate: 1.0,
+    isPaused: false,
+    bandCount: 36,
+    wavePoints: 72,
+  });
+  assert.equal(activeFrame.bands.length, 36);
+  assert.equal(activeFrame.waveform.length, 72);
+  assert.equal(activeFrame.isIdle, false);
+  assert.ok(activeFrame.rmsLevel > 0.15, `Expected active RMS > 0.15, got ${activeFrame.rmsLevel}`);
+  assert.ok(activeFrame.peakLevel > 0.35, `Expected active peak > 0.35, got ${activeFrame.peakLevel}`);
+
+  const pausedFrame = computeSpeechVisualizerFrame({
+    resolvedWord: liveResolved,
+    elapsedMs: 2500,
+    rate: 1.0,
+    isPaused: true,
+    bandCount: 36,
+    wavePoints: 72,
+  });
+  assert.equal(pausedFrame.isIdle, true);
+  assert.ok(pausedFrame.rmsLevel < activeFrame.rmsLevel);
+  assert.ok(pausedFrame.peakLevel < 0.12);
+});
+
+test('computeSpatialAudioCoordinates maps landmark GPS relative to user GPS into Web Audio HRTF 3D panner coordinates', () => {
+  const terminalTower = CLEVELAND_LANDMARKS[0].tourAnchor;
+  const theArcade = CLEVELAND_LANDMARKS[1].tourAnchor; // ~330m NE
+  const westSideMarket = CLEVELAND_LANDMARKS[5].tourAnchor; // ~1713m SW
+
+  // 1. On-site landmark (0m distance) centers pan and maximizes presence
+  const onSite = computeSpatialAudioCoordinates(terminalTower, terminalTower, 0);
+  assert.equal(onSite.distanceMeters, 0);
+  assert.equal(onSite.stereoPan, 0);
+  assert.equal(onSite.pannerX, 0);
+  assert.equal(onSite.distanceAttenuation, 1);
+  assert.equal(onSite.lowpassCutoffHz, 7800);
+  assert.ok(onSite.spatialLabel.includes('On-Site Center'));
+
+  // 2. Landmark to NE (The Arcade) pans right (+X) and ahead (-Z) when facing North
+  const arcadeSpatial = computeSpatialAudioCoordinates(terminalTower, theArcade, 0);
+  assert.ok(arcadeSpatial.distanceMeters > 250 && arcadeSpatial.distanceMeters < 450);
+  assert.equal(arcadeSpatial.cardinalDirection, 'NE');
+  assert.ok(arcadeSpatial.pannerX > 0, `Expected pannerX > 0 for NE, got ${arcadeSpatial.pannerX}`);
+  assert.ok(arcadeSpatial.pannerZ < 0, `Expected pannerZ < 0 (ahead) for NE, got ${arcadeSpatial.pannerZ}`);
+  assert.ok(arcadeSpatial.stereoPan > 0.4, `Expected right-ear pan > 0.4, got ${arcadeSpatial.stereoPan}`);
+  assert.ok(arcadeSpatial.distanceAttenuation < 1 && arcadeSpatial.distanceAttenuation > 0.4);
+
+  // 3. Distant landmark to SW (West Side Market) pans left (-X) and behind (+Z) with stronger rolloff & lower cutoff
+  const marketSpatial = computeSpatialAudioCoordinates(terminalTower, westSideMarket, 0);
+  assert.ok(marketSpatial.distanceMeters > 1400);
+  assert.equal(marketSpatial.cardinalDirection, 'SW');
+  assert.ok(marketSpatial.pannerX < 0, `Expected pannerX < 0 for SW, got ${marketSpatial.pannerX}`);
+  assert.ok(marketSpatial.pannerZ > 0, `Expected pannerZ > 0 (behind) for SW, got ${marketSpatial.pannerZ}`);
+  assert.ok(marketSpatial.stereoPan < -0.3);
+  assert.ok(marketSpatial.distanceAttenuation < arcadeSpatial.distanceAttenuation);
+  assert.ok(marketSpatial.lowpassCutoffHz < arcadeSpatial.lowpassCutoffHz);
+
+  // 4. Rotating listener heading toward the landmark's bearing aligns it directly ahead (pannerX ~ 0, pannerZ < 0)
+  const facingArcade = computeSpatialAudioCoordinates(
+    terminalTower,
+    theArcade,
+    arcadeSpatial.bearingDeg
+  );
+  assert.equal(facingArcade.relativeAzimuthDeg, 0);
+  assert.equal(facingArcade.stereoPan, 0);
+  assert.equal(facingArcade.pannerX, 0);
+  assert.ok(facingArcade.pannerZ < 0);
 });
 
 

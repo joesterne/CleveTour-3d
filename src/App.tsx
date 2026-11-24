@@ -14,6 +14,8 @@ import {
   HapticFeedbackPulse,
   LandmarkNarrationPayload,
   ProximityNotification,
+  ResolvedSpeechWord,
+  SpeechBoundarySnapshot,
   buildHapticFeedbackPulse,
   buildLandmarkNarrationScript,
   calculateCompassBearing,
@@ -38,6 +40,7 @@ import {
   TouristProfileAndShare,
 } from './components/TouristProfileAndShare';
 import { ClevelandWeatherWidget } from './components/ClevelandWeatherWidget';
+import { SpeechAudioVisualizer } from './components/SpeechAudioVisualizer';
 import {
   Activity,
   Award,
@@ -49,6 +52,8 @@ import {
   Heart,
   MapPin,
   Navigation,
+  Pause,
+  Play,
   Share2,
   Smartphone,
   Sparkles,
@@ -486,6 +491,14 @@ export default function App() {
     payload: LandmarkNarrationPayload;
     rate: number;
     startedAt: number;
+    isPaused: boolean;
+    pausedAt: number | null;
+    pausedAccumulatedMs: number;
+    boundarySnapshot: SpeechBoundarySnapshot | null;
+  } | null>(null);
+  const [activeSpokenWordRange, setActiveSpokenWordRange] = useState<{
+    charIndex: number;
+    charLength: number;
   } | null>(null);
   const [speechRate, setSpeechRate] = useState<number>(1.0);
 
@@ -498,6 +511,58 @@ export default function App() {
       }
     }
     setActiveNarration(null);
+    setActiveSpokenWordRange(null);
+  }, []);
+
+  const handleTogglePauseNarration = useCallback(() => {
+    setActiveNarration((curr) => {
+      if (!curr) return null;
+      const now = Date.now();
+      if (!curr.isPaused) {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.pause();
+          } catch {
+            // Ignore in restricted iframe
+          }
+        }
+        return {
+          ...curr,
+          isPaused: true,
+          pausedAt: now,
+        };
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.resume();
+        } catch {
+          // Ignore in restricted iframe
+        }
+      }
+      const pauseDelta = curr.pausedAt ? Math.max(0, now - curr.pausedAt) : 0;
+      return {
+        ...curr,
+        isPaused: false,
+        pausedAt: null,
+        pausedAccumulatedMs: curr.pausedAccumulatedMs + pauseDelta,
+      };
+    });
+  }, []);
+
+  const handleActiveSpeechWordChange = useCallback((resolved: ResolvedSpeechWord) => {
+    setActiveSpokenWordRange((prev) => {
+      if (
+        prev &&
+        prev.charIndex === resolved.charIndex &&
+        prev.charLength === resolved.charLength
+      ) {
+        return prev;
+      }
+      return {
+        charIndex: resolved.charIndex,
+        charLength: resolved.charLength,
+      };
+    });
   }, []);
 
   const handleNarrateLandmarkHistory = useCallback(
@@ -518,10 +583,15 @@ export default function App() {
 
       const payload = buildLandmarkNarrationScript(landmark, specificFact);
       const startedAtTimestamp = Date.now();
+      setActiveSpokenWordRange(null);
       setActiveNarration({
         payload,
         rate: targetRate,
         startedAt: startedAtTimestamp,
+        isPaused: false,
+        pausedAt: null,
+        pausedAccumulatedMs: 0,
+        boundarySnapshot: null,
       });
 
       if (
@@ -537,12 +607,53 @@ export default function App() {
           utterance.rate = targetRate;
           utterance.pitch = 1.0;
           utterance.lang = 'en-US';
+          utterance.onboundary = (event: SpeechSynthesisEvent) => {
+            const receivedAtMs = Date.now();
+            setActiveNarration((curr) => {
+              if (!curr || curr.startedAt !== startedAtTimestamp) return curr;
+              return {
+                ...curr,
+                boundarySnapshot: {
+                  charIndex: event.charIndex ?? 0,
+                  charLength: (event as SpeechSynthesisEvent & { charLength?: number }).charLength ?? 0,
+                  elapsedTimeMs: (event.elapsedTime ?? 0) * 1000,
+                  eventName: event.name || 'word',
+                  receivedAtMs,
+                  eventCount: (curr.boundarySnapshot?.eventCount ?? 0) + 1,
+                },
+              };
+            });
+          };
+          utterance.onpause = () => {
+            const now = Date.now();
+            setActiveNarration((curr) =>
+              curr && curr.startedAt === startedAtTimestamp && !curr.isPaused
+                ? { ...curr, isPaused: true, pausedAt: now }
+                : curr
+            );
+          };
+          utterance.onresume = () => {
+            const now = Date.now();
+            setActiveNarration((curr) => {
+              if (!curr || curr.startedAt !== startedAtTimestamp || !curr.isPaused) {
+                return curr;
+              }
+              const delta = curr.pausedAt ? Math.max(0, now - curr.pausedAt) : 0;
+              return {
+                ...curr,
+                isPaused: false,
+                pausedAt: null,
+                pausedAccumulatedMs: curr.pausedAccumulatedMs + delta,
+              };
+            });
+          };
           utterance.onend = () => {
             // Only clear if at least 1200ms elapsed so headless environments without audio sinks don't clear immediately
             if (Date.now() - startedAtTimestamp > 1200) {
               setActiveNarration((curr) =>
                 curr?.startedAt === startedAtTimestamp ? null : curr
               );
+              setActiveSpokenWordRange(null);
             }
           };
           window.speechSynthesis.speak(utterance);
@@ -870,6 +981,24 @@ export default function App() {
                 </div>
                 <button
                   type="button"
+                  onClick={handleTogglePauseNarration}
+                  data-testid="toggle-pause-narration-btn"
+                  className="px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  {activeNarration.isPaused ? (
+                    <>
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Resume</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>Pause</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={handleStopLandmarkNarration}
                   data-testid="stop-global-narration-btn"
                   className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
@@ -880,11 +1009,62 @@ export default function App() {
               </div>
             </div>
 
+            {/* Real-time Canvas Audio Visualizer with Web Audio API 3D Spatial Sound */}
+            {(() => {
+              const narratedLandmark =
+                CLEVELAND_LANDMARKS.find(
+                  (lm) => lm.id === activeNarration.payload.landmarkId
+                ) || selectedLandmark;
+              const narratedLocation =
+                liveLocationsById[narratedLandmark.id] ||
+                narratedLandmark.tourAnchor;
+              return (
+                <SpeechAudioVisualizer
+                  spokenText={activeNarration.payload.spokenText}
+                  rate={activeNarration.rate}
+                  isPaused={activeNarration.isPaused}
+                  startedAt={activeNarration.startedAt}
+                  pausedAt={activeNarration.pausedAt}
+                  pausedAccumulatedMs={activeNarration.pausedAccumulatedMs}
+                  boundarySnapshot={activeNarration.boundarySnapshot}
+                  userLocation={walkerPosition}
+                  landmarkLocation={narratedLocation}
+                  landmarkTitle={activeNarration.payload.landmarkTitle}
+                  onActiveWordChange={handleActiveSpeechWordChange}
+                />
+              );
+            })()}
+
             <p
               className="text-xs text-slate-200 bg-slate-950/90 border border-slate-800 rounded-xl p-3 leading-relaxed"
               data-testid="active-speech-narration-transcript"
             >
-              “{activeNarration.payload.spokenText}”
+              “
+              {activeSpokenWordRange &&
+              activeSpokenWordRange.charLength > 0 &&
+              activeSpokenWordRange.charIndex <
+                activeNarration.payload.spokenText.length ? (
+                <>
+                  {activeNarration.payload.spokenText.slice(
+                    0,
+                    activeSpokenWordRange.charIndex
+                  )}
+                  <mark className="bg-sky-500/30 text-sky-100 rounded px-0.5 font-semibold">
+                    {activeNarration.payload.spokenText.slice(
+                      activeSpokenWordRange.charIndex,
+                      activeSpokenWordRange.charIndex +
+                        activeSpokenWordRange.charLength
+                    )}
+                  </mark>
+                  {activeNarration.payload.spokenText.slice(
+                    activeSpokenWordRange.charIndex +
+                      activeSpokenWordRange.charLength
+                  )}
+                </>
+              ) : (
+                activeNarration.payload.spokenText
+              )}
+              ”
             </p>
           </div>
         </div>

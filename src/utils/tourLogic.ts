@@ -1449,6 +1449,456 @@ export function buildGoogle3DWalkingCorridorCoordinates(
     });
 }
 
+export interface WordPhoneticProfile {
+  word: string;
+  vowelEnergy: number; // 0..1 lower-mid vocal formant weight
+  fricativeEnergy: number; // 0..1 upper-band sibilant/plosive weight
+  syllableWeight: number; // 0..1 rhythmic emphasis
+  isPauseBoundary: boolean; // punctuation pause / trailing breath
+  spectralSeed: number; // deterministic harmonic phase seed
+}
+
+export interface SpeechBoundarySnapshot {
+  charIndex: number;
+  charLength: number;
+  elapsedTimeMs: number;
+  eventName: string;
+  receivedAtMs: number;
+  eventCount: number;
+}
+
+export interface ResolvedSpeechWord {
+  word: string;
+  charIndex: number;
+  charLength: number;
+  progress: number; // 0..1
+  source: 'LIVE_BOUNDARY' | 'CADENCE_SYNC';
+  msSinceBoundary: number;
+  profile: WordPhoneticProfile;
+}
+
+export interface SpeechVisualizerFrame {
+  bands: number[]; // Normalized 0..1 spectrum bar heights
+  waveform: number[]; // Normalized -1..1 vocal formant ribbon samples
+  rmsLevel: number; // Overall normalized 0..1 energy
+  peakLevel: number; // Max band energy 0..1
+  isIdle: boolean;
+}
+
+/**
+ * Analyzes a spoken word's phonetic composition (vowels, fricatives/plosives,
+ * syllable density, and trailing punctuation) so the canvas audio visualizer
+ * reflects realistic vocal formants for each Web Speech API word boundary.
+ */
+export function analyzeWordPhoneticProfile(rawWord: string): WordPhoneticProfile {
+  const trimmed = rawWord.trim();
+  const clean = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  if (!clean) {
+    return {
+      word: trimmed,
+      vowelEnergy: 0.12,
+      fricativeEnergy: 0.08,
+      syllableWeight: 0.1,
+      isPauseBoundary: true,
+      spectralSeed: 1,
+    };
+  }
+
+  let vowels = 0;
+  let fricatives = 0;
+  let hash = 17;
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    hash = (hash * 31 + ch.charCodeAt(0)) % 9973;
+    if ('aeiouy'.includes(ch)) {
+      vowels += 1;
+    } else if ('szfvhctkpqx'.includes(ch)) {
+      fricatives += 1;
+    }
+  }
+
+  const len = clean.length;
+  const vowelRatio = vowels / len;
+  const fricativeRatio = fricatives / len;
+  const vowelEnergy = Math.min(1, Math.max(0.22, vowelRatio * 1.45 + 0.25));
+  const fricativeEnergy = Math.min(1, Math.max(0.14, fricativeRatio * 1.35 + 0.15));
+  const syllableGroups = clean.match(/[aeiouy]+/g)?.length ?? 1;
+  const syllableWeight = Math.min(1, 0.35 + syllableGroups * 0.18 + Math.min(len, 10) * 0.03);
+  const isPauseBoundary = /[.,;:!?—]$/.test(trimmed);
+
+  return {
+    word: trimmed,
+    vowelEnergy: Number(vowelEnergy.toFixed(3)),
+    fricativeEnergy: Number(fricativeEnergy.toFixed(3)),
+    syllableWeight: Number(syllableWeight.toFixed(3)),
+    isPauseBoundary,
+    spectralSeed: (hash % 360) / 360,
+  };
+}
+
+/**
+ * Resolves the active spoken word and character range from live Web Speech API
+ * `onboundary` events when emitted by the browser/OS synthesizer, seamlessly
+ * falling back to rate-synced text cadence when a headless or mobile voice
+ * does not emit `onboundary` callbacks.
+ */
+export function resolveActiveNarrationWord(
+  spokenText: string,
+  boundarySnapshot: SpeechBoundarySnapshot | null,
+  elapsedSpeakingMs: number,
+  nowMs: number,
+  rate: number
+): ResolvedSpeechWord {
+  const safeText = spokenText || '';
+  const totalChars = Math.max(1, safeText.length);
+  const clampedRate = Math.max(0.5, Math.min(2.0, rate || 1.0));
+
+  // Prefer live Web Speech API onboundary events whenever present
+  if (boundarySnapshot && boundarySnapshot.eventCount > 0) {
+    const idx = Math.max(0, Math.min(totalChars - 1, boundarySnapshot.charIndex));
+    let charLen = boundarySnapshot.charLength;
+    if (!charLen || charLen <= 0) {
+      const rest = safeText.slice(idx);
+      const match = rest.match(/^\S+/);
+      charLen = match ? match[0].length : 1;
+    }
+    const word = safeText.slice(idx, Math.min(totalChars, idx + charLen)).trim() || safeText.slice(idx, idx + 1);
+    const msSinceBoundary = Math.max(0, nowMs - boundarySnapshot.receivedAtMs);
+    const progress = Math.max(0, Math.min(1, (idx + charLen) / totalChars));
+
+    return {
+      word,
+      charIndex: idx,
+      charLength: charLen,
+      progress: Number(progress.toFixed(4)),
+      source: 'LIVE_BOUNDARY',
+      msSinceBoundary,
+      profile: analyzeWordPhoneticProfile(word),
+    };
+  }
+
+  // Fallback cadence tracker synced accurately to spoken words & speech rate (~148 WPM * rate)
+  const tokenRegex = /\S+/g;
+  const tokens: Array<{ word: string; start: number; length: number; weightMs: number }> = [];
+  let match: RegExpExecArray | null = tokenRegex.exec(safeText);
+  const baseWordMs = 60_000 / (148 * clampedRate);
+
+  while (match !== null) {
+    const token = match[0];
+    const lengthScale = 0.65 + Math.min(token.length, 12) * 0.075;
+    const punctuationPauseMs = /[.!?]$/.test(token)
+      ? 240 / clampedRate
+      : /[,;:—]$/.test(token)
+        ? 135 / clampedRate
+        : 0;
+    tokens.push({
+      word: token,
+      start: match.index,
+      length: token.length,
+      weightMs: baseWordMs * lengthScale + punctuationPauseMs,
+    });
+    match = tokenRegex.exec(safeText);
+  }
+
+  if (tokens.length === 0) {
+    return {
+      word: '',
+      charIndex: 0,
+      charLength: 0,
+      progress: 0,
+      source: 'CADENCE_SYNC',
+      msSinceBoundary: 0,
+      profile: analyzeWordPhoneticProfile(''),
+    };
+  }
+
+  const totalCycleMs = tokens.reduce((acc, t) => acc + t.weightMs, 0);
+  const safeElapsed = Math.max(0, elapsedSpeakingMs);
+  const loopedElapsed = totalCycleMs > 0 ? safeElapsed % totalCycleMs : 0;
+
+  let cursorMs = 0;
+  let activeToken = tokens[0];
+  let msIntoToken = 0;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (loopedElapsed <= cursorMs + t.weightMs || i === tokens.length - 1) {
+      activeToken = t;
+      msIntoToken = Math.max(0, loopedElapsed - cursorMs);
+      break;
+    }
+    cursorMs += t.weightMs;
+  }
+
+  const progress = Math.max(
+    0,
+    Math.min(1, (activeToken.start + activeToken.length) / totalChars)
+  );
+
+  return {
+    word: activeToken.word,
+    charIndex: activeToken.start,
+    charLength: activeToken.length,
+    progress: Number(progress.toFixed(4)),
+    source: 'CADENCE_SYNC',
+    msSinceBoundary: msIntoToken,
+    profile: analyzeWordPhoneticProfile(activeToken.word),
+  };
+}
+
+/**
+ * Computes a single real-time frequency spectrum and vocal waveform frame
+ * reacting to the current Web Speech API word boundary, phonetic formants,
+ * speech rate, and pause state.
+ */
+export function computeSpeechVisualizerFrame(params: {
+  resolvedWord: ResolvedSpeechWord;
+  elapsedMs: number;
+  rate: number;
+  isPaused: boolean;
+  bandCount?: number;
+  wavePoints?: number;
+}): SpeechVisualizerFrame {
+  const bandCount = Math.max(8, params.bandCount ?? 36);
+  const wavePoints = Math.max(16, params.wavePoints ?? 72);
+  const clampedRate = Math.max(0.5, Math.min(2.0, params.rate || 1.0));
+  const tSec = Math.max(0, params.elapsedMs) / 1000;
+
+  if (params.isPaused) {
+    const idleBands = Array.from({ length: bandCount }, (_, idx) => {
+      const centerDist = Math.abs((idx / (bandCount - 1)) * 2 - 1);
+      const subtleBreath =
+        0.045 +
+        (1 - centerDist) * 0.03 * (0.5 + 0.5 * Math.sin(tSec * 2.2 + idx * 0.25));
+      return Number(subtleBreath.toFixed(4));
+    });
+    const idleWave = Array.from({ length: wavePoints }, (_, idx) => {
+      const x = (idx / (wavePoints - 1)) * Math.PI * 2;
+      return Number((Math.sin(x * 2 + tSec * 1.4) * 0.04).toFixed(4));
+    });
+    return {
+      bands: idleBands,
+      waveform: idleWave,
+      rmsLevel: 0.04,
+      peakLevel: Math.max(...idleBands),
+      isIdle: true,
+    };
+  }
+
+  const { profile, msSinceBoundary } = params.resolvedWord;
+  // Strong vocal attack right after each word boundary, tapering smoothly until next word
+  const decayTauMs = (profile.isPauseBoundary ? 220 : 380) / clampedRate;
+  const boundaryImpulse = Math.exp(-Math.max(0, msSinceBoundary) / decayTauMs);
+  // Natural syllable modulation inside longer words (kept lively in 0.65..1.0 range)
+  const syllableOsc =
+    0.82 +
+    0.18 *
+      Math.sin(tSec * (11.5 * clampedRate) + profile.spectralSeed * Math.PI * 2);
+  const phraseEnvelope = Math.max(
+    0.3,
+    Math.min(
+      1,
+      (0.42 + 0.58 * boundaryImpulse) *
+        (0.76 + 0.24 * profile.syllableWeight) *
+        syllableOsc
+    )
+  );
+
+  const bands: number[] = [];
+  let sumSq = 0;
+  let peak = 0;
+
+  for (let i = 0; i < bandCount; i += 1) {
+    const norm = i / (bandCount - 1);
+    const symPos = Math.abs(norm * 2 - 1);
+    const formantCenter = Math.exp(-Math.pow((symPos - 0.16) / 0.38, 2));
+    const upperFormant = Math.exp(-Math.pow((symPos - 0.6) / 0.28, 2));
+
+    const harmonicWave =
+      0.5 +
+      0.5 *
+        Math.sin(
+          tSec * (9.0 * clampedRate + (i % 5) * 1.9) +
+            i * 0.58 +
+            profile.spectralSeed * 12.5
+        );
+    const shimmer =
+      0.5 +
+      0.5 *
+        Math.cos(
+          tSec * (16.2 * clampedRate) - i * 0.92 + profile.spectralSeed * 7.3
+        );
+
+    const rawLevel =
+      phraseEnvelope *
+        (formantCenter *
+          (0.62 + 0.52 * profile.vowelEnergy) *
+          (0.58 + 0.42 * harmonicWave) +
+          upperFormant *
+            (0.42 + 0.68 * profile.fricativeEnergy) *
+            (0.45 + 0.55 * shimmer)) +
+      0.08 * (1 - symPos * 0.55);
+
+    const clamped = Number(Math.max(0.06, Math.min(0.98, rawLevel)).toFixed(4));
+    bands.push(clamped);
+    sumSq += clamped * clamped;
+    if (clamped > peak) peak = clamped;
+  }
+
+  const rmsLevel = Number(Math.min(1, Math.sqrt(sumSq / bandCount)).toFixed(4));
+
+  const waveform: number[] = [];
+  for (let i = 0; i < wavePoints; i += 1) {
+    const u = i / (wavePoints - 1);
+    const windowHann = Math.sin(u * Math.PI);
+    const f1 = Math.sin(
+      u * Math.PI * 6 + tSec * 14 * clampedRate + profile.spectralSeed * 6.28
+    );
+    const f2 = Math.sin(
+      u * Math.PI * 13 - tSec * 21 * clampedRate + profile.spectralSeed * 11.1
+    );
+    const f3 = Math.cos(u * Math.PI * 21 + tSec * 29 * clampedRate);
+    const sample =
+      windowHann *
+      phraseEnvelope *
+      (0.55 * profile.vowelEnergy * f1 +
+        0.3 * f2 +
+        0.22 * profile.fricativeEnergy * f3);
+    waveform.push(Number(Math.max(-1, Math.min(1, sample)).toFixed(4)));
+  }
+
+  return {
+    bands,
+    waveform,
+    rmsLevel,
+    peakLevel: Number(peak.toFixed(4)),
+    isIdle: false,
+  };
+}
+
+export interface SpatialAudioPosition {
+  distanceMeters: number;
+  bearingDeg: number;
+  relativeAzimuthDeg: number; // -180..+180 (+90 = Right/East, -90 = Left/West, 0 = Ahead/North)
+  cardinalDirection: string;
+  pannerX: number; // Web Audio PannerNode X (+Right / -Left)
+  pannerY: number; // Web Audio PannerNode Y (+Up)
+  pannerZ: number; // Web Audio PannerNode Z (-Ahead / +Behind)
+  stereoPan: number; // -1 (Full Left) .. +1 (Full Right)
+  distanceAttenuation: number; // 0.22..1.0 gain multiplier
+  lowpassCutoffHz: number; // 1200..7800 Hz atmospheric air absorption
+  spatialLabel: string;
+}
+
+/**
+ * Maps a landmark's GPS coordinates relative to the user's current GPS position
+ * (and optional compass heading) into 3D Web Audio API HRTF PannerNode coordinates,
+ * stereo pan balance, inverse-distance attenuation, and atmospheric lowpass cutoff.
+ */
+export function computeSpatialAudioCoordinates(
+  userLocation: GeoPoint,
+  landmarkLocation: GeoPoint,
+  listenerHeadingDeg = 0
+): SpatialAudioPosition {
+  const distanceMeters = Math.round(
+    calculateHaversineDistanceMeters(userLocation, landmarkLocation)
+  );
+  const bearingResult = calculateCompassBearing(userLocation, landmarkLocation);
+  const bearingDeg = Math.round(((bearingResult.degrees % 360) + 360) % 360) % 360;
+
+  // Compute signed relative azimuth in [-180, +180]
+  const normalizedHeading = ((listenerHeadingDeg % 360) + 360) % 360;
+  let relativeAzimuthDeg = bearingDeg - normalizedHeading;
+  if (relativeAzimuthDeg > 180) relativeAzimuthDeg -= 360;
+  if (relativeAzimuthDeg < -180) relativeAzimuthDeg += 360;
+  relativeAzimuthDeg = Math.round(relativeAzimuthDeg);
+
+  const cardinalDirection = bearingResult.cardinal;
+
+  const distanceText =
+    distanceMeters >= 1000
+      ? `${(distanceMeters / 1000).toFixed(2)}km`
+      : `${distanceMeters}m`;
+
+  // On-site centered acoustic presence when within 15m of the landmark
+  if (distanceMeters <= 15) {
+    return {
+      distanceMeters,
+      bearingDeg,
+      relativeAzimuthDeg: 0,
+      cardinalDirection,
+      pannerX: 0,
+      pannerY: 0.4,
+      pannerZ: -1.0,
+      stereoPan: 0,
+      distanceAttenuation: 1,
+      lowpassCutoffHz: 7800,
+      spatialLabel: `On-Site Center · ${distanceMeters}m`,
+    };
+  }
+
+  // Compress real-world city distances (15m..2500m) logarithmically into Web Audio acoustic meters (1.2m..14m)
+  const acousticRadius = Math.min(
+    14,
+    1.2 + Math.log1p(distanceMeters / 90) * 3.6
+  );
+  const azRad = (relativeAzimuthDeg * Math.PI) / 180;
+
+  // Web Audio right-handed coordinate space: +X Right, +Y Up, -Z Forward
+  const pannerX = Number((Math.sin(azRad) * acousticRadius).toFixed(3));
+  const pannerZ = Number((-Math.cos(azRad) * acousticRadius).toFixed(3));
+  const pannerY = Number(
+    Math.max(0.15, 0.85 - Math.min(distanceMeters, 1800) / 3000).toFixed(3)
+  );
+
+  // Stereo pan scales smoothly with azimuth and softens slightly when very close
+  const distancePanWeight = Math.min(1, distanceMeters / 80);
+  const stereoPan = Number(
+    Math.max(-1, Math.min(1, Math.sin(azRad) * distancePanWeight)).toFixed(3)
+  );
+
+  // Inverse-distance perceptual loudness attenuation (kept audible down to 0.22 across city distances)
+  const distanceAttenuation = Number(
+    Math.max(0.22, Math.min(1, 1 / (1 + distanceMeters / 520))).toFixed(3)
+  );
+
+  // Atmospheric high-frequency air absorption (warmer when farther away)
+  const lowpassCutoffHz = Math.round(
+    Math.max(1200, Math.min(7800, 7800 * Math.pow(distanceAttenuation, 0.95)))
+  );
+
+  let sideLabel = 'Ahead';
+  if (Math.abs(relativeAzimuthDeg) <= 22) {
+    sideLabel = 'Ahead';
+  } else if (Math.abs(relativeAzimuthDeg) >= 158) {
+    sideLabel = 'Behind';
+  } else if (relativeAzimuthDeg > 22 && relativeAzimuthDeg < 115) {
+    sideLabel = 'Right';
+  } else if (relativeAzimuthDeg >= 115) {
+    sideLabel = 'Rear-Right';
+  } else if (relativeAzimuthDeg < -22 && relativeAzimuthDeg > -115) {
+    sideLabel = 'Left';
+  } else {
+    sideLabel = 'Rear-Left';
+  }
+
+  return {
+    distanceMeters,
+    bearingDeg,
+    relativeAzimuthDeg,
+    cardinalDirection,
+    pannerX,
+    pannerY,
+    pannerZ,
+    stereoPan,
+    distanceAttenuation,
+    lowpassCutoffHz,
+    spatialLabel: `${sideLabel} · ${distanceText} ${cardinalDirection}`,
+  };
+}
+
 
 
 
