@@ -26,6 +26,9 @@ import {
   computeARFactGeoAltitudePoint,
   computeGyroCompassAlignment,
   computeLandmarkSightlineBearing,
+  computeNextLandmarkCompassState,
+  countVisibleLandmarkModels,
+  createDefaultModelVisibility,
   filterARFactsByEra,
 } from '../utils/tourLogic';
 import {
@@ -38,6 +41,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  EyeOff,
   Globe,
   Heart,
   Layers,
@@ -78,6 +82,7 @@ interface Cleveland3DViewportProps {
   hasGoogleMapsApiKey?: boolean;
   offlineMode?: boolean;
   liveLocationsById?: Record<string, GeoPoint | undefined>;
+  walkerPosition?: GeoPoint;
 }
 
 const isSoftwareGl = (() => {
@@ -185,6 +190,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   hasGoogleMapsApiKey = true,
   offlineMode = false,
   liveLocationsById,
+  walkerPosition,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -195,6 +201,16 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const [audioSpeaking, setAudioSpeaking] = useState(false);
   const [projectedNodes, setProjectedNodes] = useState<ProjectedFactNode[]>([]);
   const [finishMode, setFinishMode] = useState<'REALISTIC' | 'ARCHITECTURAL_CLAY' | 'BLUEPRINT'>('REALISTIC');
+
+  // Per-Model 3D Visibility Toggles (all 6 landmarks + walking trail + skyline trees)
+  const [modelVisibility, setModelVisibility] = useState<Record<string, boolean>>(() =>
+    createDefaultModelVisibility(landmarks)
+  );
+  const [visibilityPanelOpen, setVisibilityPanelOpen] = useState<boolean>(false);
+  const visibilityCounts = countVisibleLandmarkModels(landmarks, modelVisibility);
+  const modelVisibilityRef = useRef<Record<string, boolean>>(modelVisibility);
+  modelVisibilityRef.current = modelVisibility;
+  const applyModelVisibilityRef = useRef<(vis: Record<string, boolean>) => void>(() => {});
 
   // Google Maps 3D / Google Earth Photorealistic 3D Tiles Engine State
   const [viewportEngine, setViewportEngine] = useState<
@@ -280,6 +296,14 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     gyro: gyroOrientation,
     targetBearingDeg: sightlineSpec.targetBearingDeg,
     targetLandmarkTitle: sightlineSpec.targetTitle,
+  });
+
+  const nextLandmarkCompass = computeNextLandmarkCompassState({
+    walkerPosition: walkerPosition || selectedLandmark.tourAnchor,
+    selectedLandmark,
+    landmarks,
+    gyro: gyroOrientation,
+    liveLocationsById,
   });
 
   // Fly Google Maps 3D camera smoothly when selectedLandmark changes
@@ -631,6 +655,33 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     requestRenderRef.current();
   }, [finishMode]);
 
+  useEffect(() => {
+    applyModelVisibilityRef.current(modelVisibility);
+    requestRenderRef.current();
+  }, [modelVisibility]);
+
+  const handleToggleModelVisibility = useCallback((modelId: string) => {
+    setModelVisibility((prev) => ({
+      ...prev,
+      [modelId]: prev[modelId] === false,
+    }));
+  }, []);
+
+  const handleSetAllModelsVisibility = useCallback(
+    (visible: boolean) => {
+      setModelVisibility((prev) => {
+        const next: Record<string, boolean> = { ...prev };
+        landmarks.forEach((lm) => {
+          next[lm.id] = visible;
+        });
+        next['walking-trail'] = visible;
+        next['city-trees'] = visible;
+        return next;
+      });
+    },
+    [landmarks]
+  );
+
   // Keyboard shortcut 'h' to collapse/expand bottom dock
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -888,7 +939,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const trailMesh = new THREE.Mesh(trailGeo, trailMat);
     worldGroup.add(trailMesh);
 
-    // Contact shadow helper
+    // Contact shadow helper mapped by landmarkId
     const shadowDiscGeo = new THREE.CircleGeometry(6.5, 24);
     const shadowDiscMat = new THREE.MeshBasicMaterial({
       color: 0x020617,
@@ -897,12 +948,14 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       depthWrite: false,
     });
 
-    const addContactDisc = (x: number, z: number, radiusScale = 1) => {
+    const contactDiscByLandmark: Record<string, THREE.Mesh> = {};
+    const addContactDisc = (landmarkId: string, x: number, z: number, radiusScale = 1) => {
       const disc = new THREE.Mesh(shadowDiscGeo, shadowDiscMat);
       disc.rotation.x = -Math.PI / 2;
       disc.position.set(x, 0.02, z);
       disc.scale.setScalar(radiusScale);
       worldGroup.add(disc);
+      contactDiscByLandmark[landmarkId] = disc;
     };
 
     const interactableGroups: THREE.Object3D[] = [];
@@ -913,7 +966,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const ttGroup = new THREE.Group();
     ttGroup.position.set(...CLEVELAND_LANDMARKS[0].scenePosition3D);
     ttGroup.userData = { landmarkId: 'terminal-tower' };
-    addContactDisc(0, 0, 1.25);
+    addContactDisc('terminal-tower', 0, 0, 1.25);
 
     // Part 1: Union Terminal Podium Base
     const ttPodium = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.8, 5.6), sandstoneMat);
@@ -982,7 +1035,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const arcGroup = new THREE.Group();
     arcGroup.position.set(...CLEVELAND_LANDMARKS[1].scenePosition3D);
     arcGroup.userData = { landmarkId: 'the-arcade' };
-    addContactDisc(24, -10, 1.15);
+    addContactDisc('the-arcade', 24, -10, 1.15);
 
     // Part 1 & 2: Flanking Romanesque Masonry Walls
     [-2.4, 2.4].forEach((ax) => {
@@ -1028,7 +1081,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const rhGroup = new THREE.Group();
     rhGroup.position.set(...CLEVELAND_LANDMARKS[2].scenePosition3D);
     rhGroup.userData = { landmarkId: 'rock-hall' };
-    addContactDisc(14, -34, 1.3);
+    addContactDisc('rock-hall', 14, -34, 1.3);
 
     // Part 1: Harbor Plaza Plinth
     const rhPlinth = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.6, 8.2), limestoneMat);
@@ -1084,7 +1137,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const hlGroup = new THREE.Group();
     hlGroup.position.set(...CLEVELAND_LANDMARKS[3].scenePosition3D);
     hlGroup.userData = { landmarkId: 'harbor-lighthouse' };
-    addContactDisc(-16, -32, 1.0);
+    addContactDisc('harbor-lighthouse', -16, -32, 1.0);
 
     // Part 1: Concrete Breakwall Pier
     const pierBase = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.1, 4.4), sandstoneMat);
@@ -1148,7 +1201,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const gotGroup = new THREE.Group();
     gotGroup.position.set(...CLEVELAND_LANDMARKS[4].scenePosition3D);
     gotGroup.userData = { landmarkId: 'guardians-of-traffic' };
-    addContactDisc(-18, 14, 1.3);
+    addContactDisc('guardians-of-traffic', -18, 14, 1.3);
 
     // Part 1: Bridge Roadway Deck
     const bridgeDeck = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.7, 4.8), limestoneMat);
@@ -1193,7 +1246,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const wsmGroup = new THREE.Group();
     wsmGroup.position.set(...CLEVELAND_LANDMARKS[5].scenePosition3D);
     wsmGroup.userData = { landmarkId: 'west-side-market' };
-    addContactDisc(18, 18, 1.3);
+    addContactDisc('west-side-market', 18, 18, 1.3);
 
     // Part 1: Main Market Concourse Brick Hall
     const marketHall = new THREE.Mesh(new THREE.BoxGeometry(7.4, 4.0, 5.2), brickMat);
@@ -1301,9 +1354,37 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           lineGeo,
           new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65 })
         );
+        line.userData = { landmarkId: lm.id, factId: fact.id };
         arAnchorsGroup.add(line);
       });
     });
+
+    // Bind per-model visibility controller
+    const landmarkGroupsMap: Record<string, THREE.Object3D> = {
+      'terminal-tower': ttGroup,
+      'the-arcade': arcGroup,
+      'rock-hall': rhGroup,
+      'harbor-lighthouse': hlGroup,
+      'guardians-of-traffic': gotGroup,
+      'west-side-market': wsmGroup,
+    };
+
+    applyModelVisibilityRef.current = (vis: Record<string, boolean>) => {
+      Object.entries(landmarkGroupsMap).forEach(([id, grp]) => {
+        grp.visible = vis[id] !== false;
+        const disc = contactDiscByLandmark[id];
+        if (disc) disc.visible = grp.visible;
+      });
+      trailMesh.visible = vis['walking-trail'] !== false;
+      treeInstanced.visible = vis['city-trees'] !== false;
+      arAnchorsGroup.children.forEach((child) => {
+        const lid = child.userData?.landmarkId as string | undefined;
+        if (lid) {
+          child.visible = vis[lid] !== false;
+        }
+      });
+    };
+    applyModelVisibilityRef.current(modelVisibilityRef.current);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1319,6 +1400,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     // Project active landmark's AR fact nodes into 2D screen coordinates
     const updateProjectedFactOverlay = () => {
       const activeLm = selectedLandmarkRef.current;
+      if (modelVisibilityRef.current[activeLm.id] === false) {
+        setProjectedNodes([]);
+        return;
+      }
       const visibleFacts = filterARFactsByEra(
         activeLm.arFacts,
         eraMaxYearRef.current,
@@ -1612,42 +1697,47 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                 style={{ width: '100%', height: '100%' }}
               >
                 {/* 3D Elevated Walking Corridor Polyline across Cleveland Landmarks */}
-                <Polyline3D
-                  path={google3DCorridorCoords}
-                  altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
-                  strokeColor="#f59e0b"
-                  outerColor="#0f172a"
-                  strokeWidth={8}
-                  outerWidth={0.25}
-                  extruded
-                />
+                {modelVisibility['walking-trail'] !== false && (
+                  <Polyline3D
+                    path={google3DCorridorCoords}
+                    altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                    strokeColor="#f59e0b"
+                    outerColor="#0f172a"
+                    strokeWidth={8}
+                    outerWidth={0.25}
+                    extruded
+                  />
+                )}
 
-                {/* 3D Extruded Pins for all 6 Iconic Cleveland Landmarks */}
-                {landmarks.map((lm) => {
-                  const liveLoc = liveLocationsById?.[lm.id];
-                  const isCurrent = lm.id === selectedLandmark.id;
-                  return (
-                    <Marker3D
-                      key={`g3d-lm-${lm.id}`}
-                      position={{
-                        lat: liveLoc?.lat ?? lm.tourAnchor.lat,
-                        lng: liveLoc?.lng ?? lm.tourAnchor.lng,
-                        altitude: isCurrent ? 78 : 45,
-                      }}
-                      altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
-                      extruded
-                      label={`0${lm.walkingOrder}. ${lm.shortTitle} (${lm.yearCompleted})`}
-                      title={`${lm.shortTitle} — ${lm.architecturalStyle}`}
-                      onClick={() => {
-                        onSelectLandmark(lm);
-                        onSelectFact(lm.arFacts[0] || null);
-                      }}
-                    />
-                  );
-                })}
+                {/* 3D Extruded Pins for visible Iconic Cleveland Landmarks */}
+                {landmarks
+                  .filter((lm) => modelVisibility[lm.id] !== false)
+                  .map((lm) => {
+                    const liveLoc = liveLocationsById?.[lm.id];
+                    const isCurrent = lm.id === selectedLandmark.id;
+                    return (
+                      <Marker3D
+                        key={`g3d-lm-${lm.id}`}
+                        position={{
+                          lat: liveLoc?.lat ?? lm.tourAnchor.lat,
+                          lng: liveLoc?.lng ?? lm.tourAnchor.lng,
+                          altitude: isCurrent ? 78 : 45,
+                        }}
+                        altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                        extruded
+                        label={`0${lm.walkingOrder}. ${lm.shortTitle} (${lm.yearCompleted})`}
+                        title={`${lm.shortTitle} — ${lm.architecturalStyle}`}
+                        onClick={() => {
+                          onSelectLandmark(lm);
+                          onSelectFact(lm.arFacts[0] || null);
+                        }}
+                      />
+                    );
+                  })}
 
                 {/* 3D Spatial AR Historical Fact Markers Projected at Real Altitude around Active Landmark */}
                 {arLensActive &&
+                  modelVisibility[selectedLandmark.id] !== false &&
                   filteredArFacts.map((fact) => {
                     const geoPin = computeARFactGeoAltitudePoint(
                       selectedLandmark,
@@ -1836,11 +1926,212 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </button>
         </div>
 
+        {/* Model Visibility Controls Drawer (Top-Left beneath Spec Header) */}
+        <div className="hidden md:block absolute top-[148px] left-4 z-20 pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => setVisibilityPanelOpen((o) => !o)}
+            aria-expanded={visibilityPanelOpen}
+            data-testid="toggle-model-visibility-btn"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0f172ae6] border border-slate-700 hover:border-amber-500/60 text-xs font-medium text-slate-200 shadow-lg cursor-pointer transition-colors"
+          >
+            <Eye className="w-3.5 h-3.5 text-amber-400" />
+            <span>
+              Models ({visibilityCounts.visibleCount}/{visibilityCounts.totalCount} Visible)
+            </span>
+          </button>
+
+          {visibilityPanelOpen && (
+            <div
+              role="region"
+              aria-label="Toggle visibility for all 3D Cleveland landmark models"
+              data-testid="model-visibility-panel"
+              className="mt-2 w-72 bg-[#0f172af5] border border-slate-700/90 rounded-2xl p-3 shadow-2xl space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                <span className="text-xs font-mono text-amber-400 font-semibold">
+                  3D Model Visibility
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllModelsVisibility(true)}
+                    data-testid="models-show-all-btn"
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-emerald-300 border border-slate-700 cursor-pointer"
+                  >
+                    Show All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetAllModelsVisibility(false)}
+                    data-testid="models-hide-all-btn"
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-rose-300 border border-slate-700 cursor-pointer"
+                  >
+                    Hide All
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                {landmarks.map((lm) => {
+                  const isVis = modelVisibility[lm.id] !== false;
+                  return (
+                    <button
+                      key={`vis-${lm.id}`}
+                      type="button"
+                      onClick={() => handleToggleModelVisibility(lm.id)}
+                      aria-pressed={isVis}
+                      data-testid={`model-visibility-toggle-${lm.id}`}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        isVis
+                          ? 'bg-slate-900/90 border-slate-700 text-slate-100 hover:border-amber-500/50'
+                          : 'bg-slate-950/60 border-slate-800/70 text-slate-500 hover:text-slate-300'
+                      }`}
+                    >
+                      <span className="truncate font-medium">
+                        0{lm.walkingOrder}. {lm.shortTitle}
+                      </span>
+                      <span
+                        className={`flex items-center gap-1 text-[10px] font-mono shrink-0 ${
+                          isVis ? 'text-emerald-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {isVis ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        )}
+                        {isVis ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {[
+                  { id: 'walking-trail', label: 'Walking Corridor Trail' },
+                  { id: 'city-trees', label: 'Skyline Context Trees' },
+                ].map((extra) => {
+                  const isVis = modelVisibility[extra.id] !== false;
+                  return (
+                    <button
+                      key={`vis-${extra.id}`}
+                      type="button"
+                      onClick={() => handleToggleModelVisibility(extra.id)}
+                      aria-pressed={isVis}
+                      data-testid={`model-visibility-toggle-${extra.id}`}
+                      className={`w-full px-2.5 py-1.5 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        isVis
+                          ? 'bg-slate-900/90 border-slate-700 text-sky-200'
+                          : 'bg-slate-950/60 border-slate-800/70 text-slate-500'
+                      }`}
+                    >
+                      <span className="truncate">{extra.label}</span>
+                      <span className="text-[10px] font-mono">
+                        {isVis ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Transparent 3D Compass Needle (Top-Right Corner) Guiding to Next Walking Path Landmark */}
+        <div
+          role="region"
+          aria-label={`Next Landmark Transparent 3D Compass toward ${nextLandmarkCompass.nextLandmark.shortTitle}`}
+          data-testid="top-right-next-landmark-compass"
+          className="absolute top-16 right-3 sm:top-[64px] sm:right-4 z-15 pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-slate-950/25 backdrop-blur-[2px] border border-white/15 shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              // Request iOS orientation permission if available & orient toward next stop
+              try {
+                const DevOrient = (window as any).DeviceOrientationEvent;
+                if (DevOrient && typeof DevOrient.requestPermission === 'function') {
+                  DevOrient.requestPermission().catch(() => {});
+                }
+              } catch {
+                // ignore
+              }
+              handleManualGyroHeadingChange(nextLandmarkCompass.targetBearingDeg);
+            }}
+            title={`Orient compass toward next stop: ${nextLandmarkCompass.nextLandmark.shortTitle}`}
+            aria-label={`Orient transparent 3D compass toward ${nextLandmarkCompass.nextLandmark.shortTitle}`}
+            className="relative w-14 h-14 shrink-0 flex items-center justify-center cursor-pointer"
+            style={{ perspective: '320px' }}
+          >
+            <div
+              data-testid="top-right-3d-compass-gimbal"
+              data-next-landmark={nextLandmarkCompass.nextLandmark.id}
+              data-relative-angle={nextLandmarkCompass.alignment.relativeNeedleAngleDeg}
+              className={`relative w-13 h-13 rounded-full border transition-transform duration-150 flex items-center justify-center ${
+                nextLandmarkCompass.alignment.isAligned
+                  ? 'border-emerald-400/75 bg-emerald-500/10'
+                  : 'border-amber-300/60 bg-slate-900/20'
+              }`}
+              style={{
+                transform: `rotateX(${nextLandmarkCompass.alignment.pitchTiltDeg}deg) rotateY(${nextLandmarkCompass.alignment.rollTiltDeg}deg)`,
+                transformStyle: 'preserve-3d',
+              }}
+            >
+              <span className="absolute top-0.5 text-[8px] font-mono font-bold text-rose-300/90">
+                N
+              </span>
+              <div
+                data-testid="top-right-3d-compass-needle"
+                className="w-10 h-10 flex items-center justify-center transition-transform duration-150"
+                style={{
+                  transform: `rotateZ(${nextLandmarkCompass.alignment.relativeNeedleAngleDeg}deg) translateZ(8px)`,
+                }}
+              >
+                <svg viewBox="0 0 48 48" className="w-9 h-9 overflow-visible" aria-hidden="true">
+                  <polygon
+                    points="24,4 18,25 24,21"
+                    fill={
+                      nextLandmarkCompass.alignment.isAligned
+                        ? 'rgba(52, 211, 153, 0.92)'
+                        : 'rgba(251, 191, 36, 0.92)'
+                    }
+                  />
+                  <polygon
+                    points="24,4 30,25 24,21"
+                    fill={
+                      nextLandmarkCompass.alignment.isAligned
+                        ? 'rgba(16, 185, 129, 0.78)'
+                        : 'rgba(217, 119, 6, 0.78)'
+                    }
+                  />
+                  <polygon points="24,43 19,25 24,28" fill="rgba(148, 163, 184, 0.45)" />
+                  <polygon points="24,43 29,25 24,28" fill="rgba(100, 116, 139, 0.35)" />
+                  <circle cx="24" cy="24" r="3" fill="rgba(248, 250, 252, 0.9)" />
+                </svg>
+              </div>
+            </div>
+          </button>
+
+          <div className="min-w-0 pr-1 text-left">
+            <div className="text-[10px] font-mono text-amber-300/95">
+              Next Path · Stop 0{nextLandmarkCompass.nextLandmark.walkingOrder}
+            </div>
+            <div className="text-xs font-bold text-white truncate max-w-[136px]">
+              {nextLandmarkCompass.nextLandmark.shortTitle}
+            </div>
+            <div className="text-[10px] font-mono text-sky-200/90 tabular-nums">
+              {nextLandmarkCompass.distanceMeters}m {nextLandmarkCompass.targetCardinal} ·{' '}
+              {nextLandmarkCompass.alignment.relativeNeedleAngleDeg > 0 ? '+' : ''}
+              {nextLandmarkCompass.alignment.relativeNeedleAngleDeg}°
+            </div>
+          </div>
+        </div>
+
         {/* Projected 3D Spatial AR Fact Overlays (Semantic DOM Nodes with Direct Share Action) */}
         {arLensActive && (
           <div className="absolute inset-0 pointer-events-none z-10">
             {/* Subtle ViroReact & Google Maps 3D Spatial Calibration Reticle + Direct Share AR View Button */}
-            <div className="hidden md:flex items-center gap-2 absolute top-20 right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto">
+            <div className="hidden md:flex items-center gap-2 absolute bottom-28 right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto">
               <span>
                 {viewportEngine === 'GOOGLE_EARTH_3D'
                   ? `Google Maps 3D (<gmp-map-3d>) · Range ${google3DCameraPose.range}m · Era ≤ ${eraMaxYear}`

@@ -1,6 +1,7 @@
 import {
   ARHistoricalFact,
   LandmarkBlueprint,
+  LandmarkQuizQuestion,
   OfflineDistrictPack,
   PassportBadgeDefinition,
 } from '../data/clevelandLandmarks';
@@ -334,12 +335,24 @@ const styles = StyleSheet.create({
 });`;
 }
 
+export interface LandmarkQuizAttemptResult {
+  landmarkId: string;
+  correctCount: number;
+  totalQuestions: number;
+  bonusProgressPercent: number;
+  passed: boolean;
+  completedAtIso: string;
+}
+
 export interface PassportBadgeStatus {
   badge: PassportBadgeDefinition;
   visitedLandmarkIds: string[];
   missingLandmarkIds: string[];
   visitedCount: number;
   totalRequired: number;
+  baseVisitPercent: number;
+  quizBonusPercent: number;
+  quizCompletedCount: number;
   progressPercent: number;
   isUnlocked: boolean;
 }
@@ -348,6 +361,8 @@ export interface PassportOverallProgress {
   totalLandmarks: number;
   visitedLandmarksCount: number;
   overallProgressPercent: number;
+  completedQuizzesCount: number;
+  totalQuizBonusPercent: number;
   unlockedBadgesCount: number;
   totalBadgesCount: number;
   districtBadgesUnlockedCount: number;
@@ -358,23 +373,53 @@ export interface PassportOverallProgress {
 }
 
 /**
- * Evaluates all district and citywide Passport Badges against the user's visited landmark IDs,
- * returning overall progress bar metrics and individual digital achievement sticker states.
+ * Evaluates a user's 3-question arrival quiz answers for a Cleveland landmark and
+ * computes extra progress rewarded toward the district's Passport Badge.
+ */
+export function scoreLandmarkQuizAttempt(
+  landmarkId: string,
+  selectedOptionIndices: number[],
+  questions: LandmarkQuizQuestion[],
+  nowIso = new Date().toISOString()
+): LandmarkQuizAttemptResult {
+  const totalQuestions = questions.length;
+  let correctCount = 0;
+  questions.forEach((q, idx) => {
+    if (selectedOptionIndices[idx] === q.correctIndex) {
+      correctCount += 1;
+    }
+  });
+
+  // Up to +25% district badge bonus for a 2-landmark district when all 3 questions are right
+  const bonusProgressPercent =
+    totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 25) : 0;
+
+  return {
+    landmarkId,
+    correctCount,
+    totalQuestions,
+    bonusProgressPercent,
+    passed: correctCount >= Math.ceil(totalQuestions / 2),
+    completedAtIso: nowIso,
+  };
+}
+
+/**
+ * Evaluates all district and citywide Passport Badges against the user's visited landmark IDs
+ * and optional arrival-quiz bonus results, returning overall progress bar metrics and
+ * individual digital achievement sticker states.
  */
 export function evaluatePassportBadges(
   landmarks: LandmarkBlueprint[],
   badgeDefinitions: PassportBadgeDefinition[],
-  visitedIds: string[]
+  visitedIds: string[],
+  quizResultsByLandmarkId?: Record<string, LandmarkQuizAttemptResult | undefined>
 ): PassportOverallProgress {
   const validLandmarkIds = new Set(landmarks.map((l) => l.id));
   const visitedSet = new Set(visitedIds.filter((id) => validLandmarkIds.has(id)));
 
   const totalLandmarks = landmarks.length;
   const visitedLandmarksCount = visitedSet.size;
-  const overallProgressPercent =
-    totalLandmarks > 0
-      ? Math.round((visitedLandmarksCount / totalLandmarks) * 100)
-      : 0;
 
   const badges: PassportBadgeStatus[] = badgeDefinitions.map((badge) => {
     const visitedLandmarkIds = badge.requiredLandmarkIds.filter((id) =>
@@ -385,8 +430,25 @@ export function evaluatePassportBadges(
     );
     const visitedCount = visitedLandmarkIds.length;
     const totalRequired = badge.requiredLandmarkIds.length;
-    const progressPercent =
+    const baseVisitPercent =
       totalRequired > 0 ? Math.round((visitedCount / totalRequired) * 100) : 0;
+
+    let quizBonusRaw = 0;
+    let quizCompletedCount = 0;
+    if (quizResultsByLandmarkId && totalRequired > 0) {
+      const perLandmarkMaxBonus = 50 / totalRequired;
+      badge.requiredLandmarkIds.forEach((lmId) => {
+        const res = quizResultsByLandmarkId[lmId];
+        if (res && res.totalQuestions > 0) {
+          quizCompletedCount += 1;
+          quizBonusRaw +=
+            (res.correctCount / res.totalQuestions) * perLandmarkMaxBonus;
+        }
+      });
+    }
+
+    const quizBonusPercent = Math.round(quizBonusRaw);
+    const progressPercent = Math.min(100, baseVisitPercent + quizBonusPercent);
     const isUnlocked = totalRequired > 0 && visitedCount === totalRequired;
 
     return {
@@ -395,10 +457,40 @@ export function evaluatePassportBadges(
       missingLandmarkIds,
       visitedCount,
       totalRequired,
+      baseVisitPercent,
+      quizBonusPercent,
+      quizCompletedCount,
       progressPercent,
       isUnlocked,
     };
   });
+
+  const completedQuizzesCount = quizResultsByLandmarkId
+    ? Object.values(quizResultsByLandmarkId).filter(
+        (r): r is LandmarkQuizAttemptResult => Boolean(r && validLandmarkIds.has(r.landmarkId))
+      ).length
+    : 0;
+
+  let totalQuizCredit = 0;
+  if (quizResultsByLandmarkId) {
+    landmarks.forEach((lm) => {
+      const res = quizResultsByLandmarkId[lm.id];
+      if (res && res.totalQuestions > 0) {
+        totalQuizCredit += (res.correctCount / res.totalQuestions) * 0.25;
+      }
+    });
+  }
+
+  const totalQuizBonusPercent =
+    totalLandmarks > 0 ? Math.round((totalQuizCredit / totalLandmarks) * 100) : 0;
+
+  const overallProgressPercent =
+    totalLandmarks > 0
+      ? Math.min(
+          100,
+          Math.round(((visitedLandmarksCount + totalQuizCredit) / totalLandmarks) * 100)
+        )
+      : 0;
 
   const unlockedBadgesCount = badges.filter((b) => b.isUnlocked).length;
   const totalBadgesCount = badges.length;
@@ -442,6 +534,8 @@ export function evaluatePassportBadges(
     totalLandmarks,
     visitedLandmarksCount,
     overallProgressPercent,
+    completedQuizzesCount,
+    totalQuizBonusPercent,
     unlockedBadgesCount,
     totalBadgesCount,
     districtBadgesUnlockedCount,
@@ -1898,6 +1992,323 @@ export function computeSpatialAudioCoordinates(
     spatialLabel: `${sideLabel} · ${distanceText} ${cardinalDirection}`,
   };
 }
+
+export type ClevelandSeasonId = 'SPRING' | 'SUMMER' | 'AUTUMN' | 'WINTER';
+
+export interface ClevelandHourlyClimatePoint {
+  hour24: number;
+  hourLabel: string;
+  avgTempF: number;
+  avgPrecipProb: number;
+  avgWindMph: number;
+  comfortScore: number; // 0..100 historical visitability index
+  isOptimalWindow: boolean;
+  windowTag: string;
+}
+
+export interface BestTimeOfDaySummary {
+  season: ClevelandSeasonId;
+  seasonLabel: string;
+  peakComfortHourLabel: string;
+  peakComfortScore: number;
+  morningWindowLabel: string;
+  eveningWindowLabel: string;
+  recommendedSummary: string;
+}
+
+/**
+ * Generates Cleveland's historical NOAA-grounded hourly climate averages (6 AM – 10 PM)
+ * adjusted for the landmark's micro-climate (Lake Erie shoreline breeze vs. urban canyon/valley)
+ * to highlight the best times of day to visit.
+ */
+export function buildClevelandHistoricalClimateProfile(
+  landmark: LandmarkBlueprint,
+  season: ClevelandSeasonId
+): ClevelandHourlyClimatePoint[] {
+  const isLakefront =
+    landmark.districtId === 'north-coast-harbor' ||
+    landmark.id === 'rock-hall' ||
+    landmark.id === 'harbor-lighthouse';
+  const isValleyBridge = landmark.id === 'guardians-of-traffic';
+
+  const SEASON_BASE: Record<
+    ClevelandSeasonId,
+    { lowF: number; highF: number; basePrecip: number; baseWind: number }
+  > = {
+    SPRING: { lowF: 43, highF: 59, basePrecip: 24, baseWind: 11.5 },
+    SUMMER: { lowF: 64, highF: 81, basePrecip: 16, baseWind: 8.5 },
+    AUTUMN: { lowF: 47, highF: 63, basePrecip: 18, baseWind: 10.2 },
+    WINTER: { lowF: 25, highF: 36, basePrecip: 28, baseWind: 13.8 },
+  };
+
+  const cfg = SEASON_BASE[season];
+  const points: ClevelandHourlyClimatePoint[] = [];
+
+  for (let hour24 = 6; hour24 <= 22; hour24 += 1) {
+    // Diurnal temperature curve peaks around 15:00 (3 PM)
+    const diurnal = Math.sin(((hour24 - 6) / 16) * Math.PI * 0.92);
+    const lakeTempMod = isLakefront ? (season === 'SUMMER' ? -2.2 : -1.4) : 0;
+    const avgTempF = Number(
+      (cfg.lowF + (cfg.highF - cfg.lowF) * diurnal + lakeTempMod).toFixed(1)
+    );
+
+    // Afternoon convective showers nudge precip chance slightly higher 13:00–16:00
+    const afternoonShowerBump =
+      hour24 >= 13 && hour24 <= 16 ? (season === 'SUMMER' ? 11 : 6) : 0;
+    const morningCalmBonus = hour24 >= 8 && hour24 <= 11 ? -5 : 0;
+    const goldenHourBonus = hour24 >= 17 && hour24 <= 19 ? -4 : 0;
+    const avgPrecipProb = Math.max(
+      6,
+      Math.min(
+        48,
+        Math.round(cfg.basePrecip + afternoonShowerBump + morningCalmBonus + goldenHourBonus)
+      )
+    );
+
+    // Lake Erie sea/land breeze builds lightly midday and settles toward sunset
+    const windDiurnal = hour24 >= 12 && hour24 <= 16 ? 2.4 : hour24 >= 18 ? -1.4 : -0.6;
+    const microWind = isLakefront ? 2.8 : isValleyBridge ? 1.8 : -0.8;
+    const avgWindMph = Number(
+      Math.max(4.5, cfg.baseWind + windDiurnal + microWind).toFixed(1)
+    );
+
+    // Ideal comfort centers around 64°F, low precip, gentle wind, and soft morning/golden hour glare
+    const tempIdealDelta = Math.abs(avgTempF - 64);
+    const tempScore = Math.max(20, 100 - tempIdealDelta * 1.45);
+    const precipPenalty = avgPrecipProb * 0.85;
+    const windPenalty = Math.max(0, avgWindMph - 8) * 1.6;
+    const glareBonus =
+      (hour24 >= 8 && hour24 <= 11) || (hour24 >= 17 && hour24 <= 19) ? 9 : 0;
+
+    const comfortScore = Math.round(
+      Math.max(25, Math.min(98, tempScore - precipPenalty * 0.45 - windPenalty + glareBonus))
+    );
+
+    const period = hour24 >= 12 ? 'PM' : 'AM';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    const hourLabel = `${hour12} ${period}`;
+
+    const isOptimalWindow =
+      (hour24 >= 8 && hour24 <= 11) || (hour24 >= 17 && hour24 <= 19);
+
+    let windowTag = 'Midday Trail';
+    if (hour24 < 8) windowTag = 'Early Dawn';
+    else if (hour24 >= 8 && hour24 <= 11) windowTag = 'Optimal Morning Light';
+    else if (hour24 >= 17 && hour24 <= 19) windowTag = 'Golden Hour Photography';
+    else if (hour24 >= 20) windowTag = 'Illuminated Skyline Evening';
+
+    points.push({
+      hour24,
+      hourLabel,
+      avgTempF,
+      avgPrecipProb,
+      avgWindMph,
+      comfortScore,
+      isOptimalWindow,
+      windowTag,
+    });
+  }
+
+  return points;
+}
+
+export function getBestTimesOfDaySummary(
+  landmark: LandmarkBlueprint,
+  season: ClevelandSeasonId,
+  points: ClevelandHourlyClimatePoint[]
+): BestTimeOfDaySummary {
+  const SEASON_LABELS: Record<ClevelandSeasonId, string> = {
+    SPRING: 'Spring (Apr–May)',
+    SUMMER: 'Summer (Jun–Aug)',
+    AUTUMN: 'Autumn (Sep–Nov)',
+    WINTER: 'Winter (Dec–Mar)',
+  };
+
+  const peak = [...points].sort((a, b) => b.comfortScore - a.comfortScore)[0] || {
+    hourLabel: '9 AM',
+    comfortScore: 86,
+  };
+
+  const isHarbor =
+    landmark.districtId === 'north-coast-harbor' ||
+    landmark.id === 'rock-hall' ||
+    landmark.id === 'harbor-lighthouse';
+
+  return {
+    season,
+    seasonLabel: SEASON_LABELS[season],
+    peakComfortHourLabel: peak.hourLabel,
+    peakComfortScore: peak.comfortScore,
+    morningWindowLabel: '8 AM – 11 AM (Crisp Sightlines, Calm Winds)',
+    eveningWindowLabel: isHarbor
+      ? '5 PM – 8 PM (Lake Erie Sunset & Spire Reflections)'
+      : '4 PM – 7 PM (Warm Masonry Shadows & Low Glare)',
+    recommendedSummary: `Best historical visit comfort for ${landmark.shortTitle} in ${SEASON_LABELS[season]} peaks around ${peak.hourLabel} (${peak.comfortScore}/100 index) with gentler Lake Erie winds during morning (8–11 AM) and golden-hour (5–7 PM) windows.`,
+  };
+}
+
+export interface NextLandmarkCompassState {
+  currentLandmarkId: string;
+  nextLandmark: LandmarkBlueprint;
+  distanceMeters: number;
+  walkingMinutes: number;
+  targetBearingDeg: number;
+  targetCardinal: string;
+  alignment: CompassSightlineAlignment;
+}
+
+/**
+ * Resolves the next landmark in the walking path sequence after `selectedLandmark`
+ * (wrapping cleanly from the final stop back to Stop 01).
+ */
+export function resolveNextWalkingLandmark(
+  selectedLandmark: LandmarkBlueprint,
+  landmarks: LandmarkBlueprint[]
+): LandmarkBlueprint {
+  const ordered = [...landmarks].sort((a, b) => a.walkingOrder - b.walkingOrder);
+  if (ordered.length === 0) return selectedLandmark;
+  const idx = ordered.findIndex((l) => l.id === selectedLandmark.id);
+  if (idx < 0) return ordered[0];
+  return ordered[(idx + 1) % ordered.length];
+}
+
+/**
+ * Computes the transparent 3D top-right compass needle state guiding the user from their
+ * current GPS coordinates toward the next landmark along the walking path.
+ */
+export function computeNextLandmarkCompassState(params: {
+  walkerPosition: GeoPoint;
+  selectedLandmark: LandmarkBlueprint;
+  landmarks: LandmarkBlueprint[];
+  gyro: GyroOrientationInput;
+  liveLocationsById?: Record<string, GeoPoint | undefined>;
+}): NextLandmarkCompassState {
+  const nextLandmark = resolveNextWalkingLandmark(
+    params.selectedLandmark,
+    params.landmarks
+  );
+  const nextCoords =
+    params.liveLocationsById?.[nextLandmark.id] || nextLandmark.tourAnchor;
+  const distanceMeters = calculateHaversineDistanceMeters(
+    params.walkerPosition,
+    nextCoords
+  );
+  const walkingMinutes = estimateWalkingMinutes(distanceMeters, 2);
+  const bearing = calculateCompassBearing(params.walkerPosition, nextCoords);
+
+  const alignment = computeGyroCompassAlignment({
+    gyro: params.gyro,
+    targetBearingDeg: bearing.degrees,
+    targetLandmarkTitle: nextLandmark.shortTitle,
+    alignmentThresholdDeg: 12,
+  });
+
+  return {
+    currentLandmarkId: params.selectedLandmark.id,
+    nextLandmark,
+    distanceMeters,
+    walkingMinutes,
+    targetBearingDeg: bearing.degrees,
+    targetCardinal: bearing.cardinal,
+    alignment,
+  };
+}
+
+export type DistrictSoundscapeId = 'CITY' | 'HARBOR' | 'INDUSTRIAL';
+
+export interface DistrictSoundscapeProfile {
+  id: DistrictSoundscapeId;
+  title: string;
+  districtLabel: string;
+  description: string;
+  chordFrequenciesHz: number[];
+  noiseFilterType: 'lowpass' | 'bandpass';
+  noiseCutoffHz: number;
+  noiseGain: number;
+  lfoRateHz: number;
+  accentCueLabel: string;
+  accentFreqHz: number;
+}
+
+/**
+ * Maps any Cleveland walking district ID to its dynamic Web Audio API procedural soundscape.
+ */
+export function getDistrictSoundscapeProfile(
+  districtId: string
+): DistrictSoundscapeProfile {
+  if (districtId === 'north-coast-harbor') {
+    return {
+      id: 'HARBOR',
+      title: 'Lake Erie Shoreline & Harbor',
+      districtLabel: 'North Coast Harbor',
+      description:
+        'Rolling Lake Erie breakwater surf swells, coastal breeze shimmer, and distant West Pierhead foghorn resonance.',
+      chordFrequenciesHz: [130.81, 196.0, 293.66], // C3, G3, D4 open waterfront chord
+      noiseFilterType: 'lowpass',
+      noiseCutoffHz: 520,
+      noiseGain: 0.14,
+      lfoRateHz: 0.14,
+      accentCueLabel: 'Breakwall Foghorn Harmonics',
+      accentFreqHz: 98.0,
+    };
+  }
+
+  if (districtId === 'ohio-city-bridges') {
+    return {
+      id: 'INDUSTRIAL',
+      title: 'Industrial Cuyahoga Valley & Bridges',
+      districtLabel: 'Cuyahoga Valley & Hope Bridge',
+      description:
+        'Deep steel-truss valley resonance, Cuyahoga industrial mill hum, and rhythmic masonry bridge acoustic pulse.',
+      chordFrequenciesHz: [82.41, 123.47, 164.81], // E2, B2, E3 deep steel valley fifths
+      noiseFilterType: 'bandpass',
+      noiseCutoffHz: 290,
+      noiseGain: 0.16,
+      lfoRateHz: 0.36,
+      accentCueLabel: 'Steel Truss & Mill Resonance',
+      accentFreqHz: 110.0,
+    };
+  }
+
+  // Default: downtown-public-square -> City
+  return {
+    id: 'CITY',
+    title: 'City Center & Public Square',
+    districtLabel: 'Public Square & Euclid Corridor',
+    description:
+      'Warm downtown avenue murmur filtered beneath sandstone facades paired with subtle Terminal Tower bronze civic chimes.',
+    chordFrequenciesHz: [146.83, 220.0, 329.63], // D3, A3, E4 civic harmonic drone
+    noiseFilterType: 'bandpass',
+    noiseCutoffHz: 680,
+    noiseGain: 0.11,
+    lfoRateHz: 0.22,
+    accentCueLabel: 'Terminal Tower Civic Chime',
+    accentFreqHz: 587.33,
+  };
+}
+
+export function createDefaultModelVisibility(
+  landmarks: LandmarkBlueprint[]
+): Record<string, boolean> {
+  const vis: Record<string, boolean> = {
+    'walking-trail': true,
+    'city-trees': true,
+  };
+  landmarks.forEach((lm) => {
+    vis[lm.id] = true;
+  });
+  return vis;
+}
+
+export function countVisibleLandmarkModels(
+  landmarks: LandmarkBlueprint[],
+  visibility: Record<string, boolean>
+): { visibleCount: number; totalCount: number } {
+  const totalCount = landmarks.length;
+  const visibleCount = landmarks.filter((lm) => visibility[lm.id] !== false).length;
+  return { visibleCount, totalCount };
+}
+
 
 
 

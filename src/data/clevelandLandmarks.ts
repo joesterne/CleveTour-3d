@@ -469,3 +469,215 @@ export const CLEVELAND_PASSPORT_BADGES: PassportBadgeDefinition[] = [
   },
 ];
 
+export interface LandmarkQuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  eraTag: string;
+  explanation: string;
+}
+
+export const LANDMARK_HISTORICAL_QUIZZES: Record<string, LandmarkQuizQuestion[]> = {
+  'terminal-tower': [
+    {
+      id: 'tt-q1',
+      question: 'Upon completion in 1930, how tall did Terminal Tower stand above Public Square?',
+      options: ['512 feet', '708 feet', '845 feet', '610 feet'],
+      correctIndex: 1,
+      eraTag: '1930 Dedication',
+      explanation:
+        'At 708 feet (52 stories), Terminal Tower remained the tallest building in North America outside New York City until 1964.',
+    },
+    {
+      id: 'tt-q2',
+      question: 'Which Cleveland real-estate brothers financed and developed the Cleveland Union Terminal complex?',
+      options: ['The Rockefeller Brothers', 'The Van Sweringen Brothers', 'The Mather Brothers', 'The Gund Brothers'],
+      correctIndex: 1,
+      eraTag: 'Union Terminal Era',
+      explanation:
+        'Oris Paxton and Mantis James Van Sweringen engineered the Union Terminal hub with caissons reaching 250 feet to bedrock.',
+    },
+    {
+      id: 'tt-q3',
+      question: 'What navigational landmark sits right on Public Square plaza at the base of Terminal Tower?',
+      options: [
+        "Soldiers' and Sailors' Monument",
+        'West Pierhead Fresnel Lens',
+        'Rock Hall Glass Tent',
+        'Lorain Bridge Pylon',
+      ],
+      correctIndex: 0,
+      eraTag: '1894 Plaza Anchor',
+      explanation:
+        "Levi Scofield's 125-foot Berea sandstone and granite Soldiers' and Sailors' Monument opened in 1894 honoring 9,000 Civil War veterans.",
+    },
+  ],
+  'the-arcade': [
+    {
+      id: 'arc-q1',
+      question: 'In what year did The Arcade Cleveland open as America’s first indoor crystalline shopping mall?',
+      options: ['1876', '1890', '1912', '1924'],
+      correctIndex: 1,
+      eraTag: '1890 Skylight Truss',
+      explanation:
+        'Designed by John Eisenmann and George H. Smith, The Arcade opened in May 1890 connecting Euclid and Superior Avenues.',
+    },
+    {
+      id: 'arc-q2',
+      question: 'Which famous Italian landmark inspired the 300-foot wrought-iron and glass skylight rotunda?',
+      options: [
+        'Galleria Vittorio Emanuele II in Milan',
+        'Palazzo Vecchio in Florence',
+        'Rialto Bridge in Venice',
+        'Pantheon Dome in Rome',
+      ],
+      correctIndex: 0,
+      eraTag: 'Victorian Atrium',
+      explanation:
+        "Eisenmann modeled the 100-foot-tall rotunda and 1,800 glass skylight panes after Milan's famous 19th-century Galleria.",
+    },
+    {
+      id: 'arc-q3',
+      question: 'How does The Arcade bridge the 12-foot street elevation difference between Euclid and Superior Avenues?',
+      options: [
+        'With a hydraulic freight elevator',
+        'With grand bifurcated marble staircases inside the atrium',
+        'Through an underground rail tunnel',
+        'Via an external skywalk',
+      ],
+      correctIndex: 1,
+      eraTag: '1895 Balconies',
+      explanation:
+        'Grand bifurcated staircases rise gracefully from the lower Euclid entrance up to the Superior Avenue promenade.',
+    },
+  ],
+  'rock-hall': [
+    {
+      id: 'rh-q1',
+      question: 'Which Pritzker Prize–winning architect designed the Rock & Roll Hall of Fame glass pyramid?',
+      options: ['Frank Gehry', 'I.M. Pei', 'Louis Sullivan', 'Eero Saarinen'],
+      correctIndex: 1,
+      eraTag: '1995 Pei Geometry',
+      explanation:
+        'I.M. Pei combined a 162-foot tubular white steel tower with dual intersecting glass pyramids overlooking Lake Erie.',
+    },
+    {
+      id: 'rh-q2',
+      question: 'Which pioneering Cleveland radio DJ helped popularize the phrase "rock and roll" on WJW in 1951?',
+      options: ['Alan Freed', 'Casey Kasem', 'Dick Clark', 'Wolfman Jack'],
+      correctIndex: 0,
+      eraTag: '1951 Radio Birthplace',
+      explanation:
+        'Alan Freed coined the radio scene on WJW 85.5 FM and produced the historic 1952 Moondog Coronation Ball at Cleveland Arena.',
+    },
+    {
+      id: 'rh-q3',
+      question: 'How tall is the main white structural tower anchoring the Rock & Roll Hall of Fame into Lake Erie bedrock?',
+      options: ['95 feet', '162 feet', '280 feet', '410 feet'],
+      correctIndex: 1,
+      eraTag: 'Lakefront Engineering',
+      explanation:
+        'A 162-foot metal tower anchors the cantilevered theater drum and 115-foot glass exhibition pyramid.',
+    },
+  ],
+  'harbor-lighthouse': [
+    {
+      id: 'hl-q1',
+      question: 'When was the Cleveland Harbor West Pierhead Lighthouse built at the Cuyahoga River mouth?',
+      options: ['1865', '1911', '1938', '1954'],
+      correctIndex: 1,
+      eraTag: '1911 Fresnel Beacon',
+      explanation:
+        'Constructed in 1911 by the U.S. Lighthouse Service to guide Great Lakes iron-ore freighters past the breakwater.',
+    },
+    {
+      id: 'hl-q2',
+      question: 'What primary structural material forms the conical tower walls of the West Pierhead Lighthouse?',
+      options: ['Cast-iron plates', 'White marble blocks', 'Timber framing', 'Corrugated aluminum'],
+      correctIndex: 0,
+      eraTag: 'Maritime Sentinel',
+      explanation:
+        'Bolted cast-iron plates gave the lighthouse resilience against freezing winter Lake Erie spray and pack ice.',
+    },
+    {
+      id: 'hl-q3',
+      question: 'Along which compass sightline does the nearby North Coast Cleveland Script sign frame the downtown skyline?',
+      options: ['35° NE', '142° SE toward Terminal Tower', '270° West', '180° Due South'],
+      correctIndex: 1,
+      eraTag: '2016 Civic Vista',
+      explanation:
+        'Facing 142° Southeast from Voinovich Park aligns the sculptural Cleveland Script directly with Terminal Tower.',
+    },
+  ],
+  'guardians-of-traffic': [
+    {
+      id: 'got-q1',
+      question: 'How many 43-foot-tall Art Deco sandstone Guardians stand atop the Hope Memorial Bridge?',
+      options: ['Four', 'Six', 'Eight', 'Twelve'],
+      correctIndex: 2,
+      eraTag: '1932 Berea Carving',
+      explanation:
+        'Eight monolithic Guardians stand in pairs atop four sculpted Berea sandstone pylons spanning the Cuyahoga Valley.',
+    },
+    {
+      id: 'got-q2',
+      question: 'Where was the golden sandstone used to carve the Guardians of Traffic quarried?',
+      options: ['Berea, Ohio', 'Bedford, Indiana', 'Barre, Vermont', 'Elberton, Georgia'],
+      correctIndex: 0,
+      eraTag: 'Local Masonry',
+      explanation:
+        '35 immigrant Italian stonecutters hand-chiseled 8,000 tons of locally quarried Berea sandstone during the Great Depression.',
+    },
+    {
+      id: 'got-q3',
+      question: 'What does each Guardian sculpture clutch in its hands to symbolize progress in transportation?',
+      options: [
+        'A historic ship anchor',
+        'A distinct historic vehicle (hayrack, stagecoach, roadster, locomotive, trucks)',
+        'A steel girder and compass',
+        'An electric telegraph lantern',
+      ],
+      correctIndex: 1,
+      eraTag: 'Vehicular Iconography',
+      explanation:
+        'Designed by Henry Hering and Frank Walker, each pair holds vehicles tracing travel from covered wagons to modern trucks.',
+    },
+  ],
+  'west-side-market': [
+    {
+      id: 'wsm-q1',
+      question: 'How tall is the iconic yellow-brick Neo-Byzantine clock tower of the West Side Market?',
+      options: ['85 feet', '137 feet', '210 feet', '305 feet'],
+      correctIndex: 1,
+      eraTag: '1912 Clock Tower',
+      explanation:
+        'Architects Hubbell & Benes crowned the 1912 Ohio City market hall with a 137-foot landmark clock and belfry tower.',
+    },
+    {
+      id: 'wsm-q2',
+      question: 'Whose self-supporting interlocking terra-cotta tile ceiling arches cleanly above the column-free concourse?',
+      options: ['Rafael Guastavino', 'Daniel Burnham', 'Gustave Eiffel', 'Louis Comfort Tiffany'],
+      correctIndex: 0,
+      eraTag: 'Guastavino Vault',
+      explanation:
+        "Rafael Guastavino's acoustic white glazed herringbone tile vault spans 122 by 240 feet with zero interior columns.",
+    },
+    {
+      id: 'wsm-q3',
+      question: 'What historical precursor at Lorain & Pearl Street first established the public market site in 1840?',
+      options: [
+        'Cleveland Union Depot',
+        'Pearl Street Market on Josiah Barber’s tract',
+        'Euclid Crystal Palace',
+        'Cuyahoga Canal Exchange',
+      ],
+      correctIndex: 1,
+      eraTag: '1840 Pearl St Roots',
+      explanation:
+        'Josiah Barber and Richard Lord donated the land in 1840 on the condition it forever remain a public market.',
+    },
+  ],
+};
+
+

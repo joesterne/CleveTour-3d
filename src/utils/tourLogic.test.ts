@@ -29,9 +29,18 @@ import {
   resolveActiveNarrationWord,
   computeSpeechVisualizerFrame,
   computeSpatialAudioCoordinates,
+  scoreLandmarkQuizAttempt,
+  buildClevelandHistoricalClimateProfile,
+  getBestTimesOfDaySummary,
+  resolveNextWalkingLandmark,
+  computeNextLandmarkCompassState,
+  getDistrictSoundscapeProfile,
+  createDefaultModelVisibility,
+  countVisibleLandmarkModels,
 } from './tourLogic';
 import {
   CLEVELAND_LANDMARKS,
+  LANDMARK_HISTORICAL_QUIZZES,
   OFFLINE_DISTRICT_PACKS,
   CLEVELAND_PASSPORT_BADGES,
 } from '../data/clevelandLandmarks';
@@ -588,6 +597,106 @@ test('computeSpatialAudioCoordinates maps landmark GPS relative to user GPS into
   assert.equal(facingArcade.pannerX, 0);
   assert.ok(facingArcade.pannerZ < 0);
 });
+
+test('scoreLandmarkQuizAttempt awards district badge bonus progress when user answers arrival quiz correctly', () => {
+  const ttQuestions = LANDMARK_HISTORICAL_QUIZZES['terminal-tower'];
+  assert.equal(ttQuestions.length, 3);
+
+  const perfectAttempt = scoreLandmarkQuizAttempt(
+    'terminal-tower',
+    ttQuestions.map((q) => q.correctIndex),
+    ttQuestions
+  );
+  assert.equal(perfectAttempt.correctCount, 3);
+  assert.equal(perfectAttempt.bonusProgressPercent, 25);
+  assert.equal(perfectAttempt.passed, true);
+
+  // Without quiz: 1/2 visited in Downtown = 50% badge progress
+  const baseBadge = evaluatePassportBadges(
+    CLEVELAND_LANDMARKS,
+    CLEVELAND_PASSPORT_BADGES,
+    ['terminal-tower']
+  );
+  assert.equal(baseBadge.badges[0].progressPercent, 50);
+
+  // With 3/3 quiz score on Terminal Tower: 50% visit + 25% bonus = 75% badge progress!
+  const boostedBadge = evaluatePassportBadges(
+    CLEVELAND_LANDMARKS,
+    CLEVELAND_PASSPORT_BADGES,
+    ['terminal-tower'],
+    { 'terminal-tower': perfectAttempt }
+  );
+  assert.equal(boostedBadge.badges[0].baseVisitPercent, 50);
+  assert.equal(boostedBadge.badges[0].quizBonusPercent, 25);
+  assert.equal(boostedBadge.badges[0].progressPercent, 75);
+  assert.equal(boostedBadge.completedQuizzesCount, 1);
+  assert.ok(boostedBadge.overallProgressPercent > baseBadge.overallProgressPercent);
+});
+
+test('buildClevelandHistoricalClimateProfile produces hourly curves highlighting optimal times of day to visit', () => {
+  const summerHarbor = buildClevelandHistoricalClimateProfile(
+    CLEVELAND_LANDMARKS[2], // Rock Hall lakefront
+    'SUMMER'
+  );
+  assert.equal(summerHarbor.length, 17); // 6 AM to 10 PM
+  const morning9am = summerHarbor.find((pt) => pt.hour24 === 9)!;
+  const afternoon3pm = summerHarbor.find((pt) => pt.hour24 === 15)!;
+  assert.equal(morning9am.isOptimalWindow, true);
+  assert.ok(afternoon3pm.avgTempF > morning9am.avgTempF);
+
+  const summary = getBestTimesOfDaySummary(
+    CLEVELAND_LANDMARKS[2],
+    'SUMMER',
+    summerHarbor
+  );
+  assert.ok(summary.peakComfortScore >= 60);
+  assert.ok(summary.recommendedSummary.includes('Rock & Roll Hall of Fame'));
+});
+
+test('computeNextLandmarkCompassState guides user from current stop to next landmark on walking path', () => {
+  const tt = CLEVELAND_LANDMARKS[0];
+  const nextAfterTt = resolveNextWalkingLandmark(tt, CLEVELAND_LANDMARKS);
+  assert.equal(nextAfterTt.id, 'the-arcade');
+
+  // Wrap around from final stop (West Side Market) back to Stop 01 (Terminal Tower)
+  const wsm = CLEVELAND_LANDMARKS[5];
+  const nextAfterWsm = resolveNextWalkingLandmark(wsm, CLEVELAND_LANDMARKS);
+  assert.equal(nextAfterWsm.id, 'terminal-tower');
+
+  const state = computeNextLandmarkCompassState({
+    walkerPosition: tt.tourAnchor,
+    selectedLandmark: tt,
+    landmarks: CLEVELAND_LANDMARKS,
+    gyro: { alpha: 0, beta: 55, gamma: 0, webkitCompassHeading: null }, // Facing North (0°)
+  });
+  assert.equal(state.nextLandmark.id, 'the-arcade');
+  assert.equal(state.targetCardinal, 'NE');
+  assert.ok(state.alignment.relativeNeedleAngleDeg > 25 && state.alignment.relativeNeedleAngleDeg < 80);
+});
+
+test('getDistrictSoundscapeProfile shifts dynamically between City, Harbor, and Industrial districts', () => {
+  const city = getDistrictSoundscapeProfile('downtown-public-square');
+  const harbor = getDistrictSoundscapeProfile('north-coast-harbor');
+  const industrial = getDistrictSoundscapeProfile('ohio-city-bridges');
+
+  assert.equal(city.id, 'CITY');
+  assert.equal(harbor.id, 'HARBOR');
+  assert.equal(industrial.id, 'INDUSTRIAL');
+  assert.ok(city.noiseCutoffHz !== harbor.noiseCutoffHz);
+  assert.ok(industrial.chordFrequenciesHz[0] < city.chordFrequenciesHz[0]);
+});
+
+test('createDefaultModelVisibility and countVisibleLandmarkModels track toggles across all 6 landmarks', () => {
+  const vis = createDefaultModelVisibility(CLEVELAND_LANDMARKS);
+  assert.equal(countVisibleLandmarkModels(CLEVELAND_LANDMARKS, vis).visibleCount, 6);
+
+  vis['terminal-tower'] = false;
+  vis['rock-hall'] = false;
+  const counts = countVisibleLandmarkModels(CLEVELAND_LANDMARKS, vis);
+  assert.equal(counts.visibleCount, 4);
+  assert.equal(counts.totalCount, 6);
+});
+
 
 
 

@@ -6,9 +6,11 @@ import {
   PassportBadgeDefinition,
 } from '../data/clevelandLandmarks';
 import {
+  LandmarkQuizAttemptResult,
   PassportBadgeStatus,
   evaluatePassportBadges,
 } from '../utils/tourLogic';
+import { LandmarkHighlightReel } from './LandmarkHighlightReel';
 import {
   Award,
   Bookmark,
@@ -64,6 +66,7 @@ interface TouristProfileAndShareProps {
     landmark: LandmarkBlueprint;
     fact?: ARHistoricalFact | null;
   } | null;
+  quizResultsByLandmarkId?: Record<string, LandmarkQuizAttemptResult>;
 }
 
 /**
@@ -406,6 +409,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
   sharedPosts,
   onPublishSharePost,
   initialShareTarget,
+  quizResultsByLandmarkId,
 }) => {
   const [selectedShareLandmarkId, setSelectedShareLandmarkId] = useState<string>(
     initialShareTarget?.landmark.id || landmarks[0].id
@@ -434,7 +438,8 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
   const passportProgress = evaluatePassportBadges(
     landmarks,
     CLEVELAND_PASSPORT_BADGES,
-    visitedIds
+    visitedIds,
+    quizResultsByLandmarkId
   );
 
   const filteredBadges = passportProgress.badges.filter((b) => {
@@ -587,7 +592,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
             </div>
             <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
               <span className="text-xs text-slate-400">
-                {passportProgress.districtBadgesUnlockedCount}/3 Districts Complete
+                {passportProgress.districtBadgesUnlockedCount}/3 Districts · {passportProgress.completedQuizzesCount}/6 Quizzes (+{passportProgress.totalQuizBonusPercent}%)
               </span>
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span
@@ -788,9 +793,14 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
 
                       {/* District Progress Bar */}
                       <div className="pt-1 space-y-1">
-                        <div className="flex items-center justify-between text-xs font-mono tabular-nums">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
                           <span className="text-slate-400">
                             District Landmarks Visited: {visitedCount} of {totalRequired}
+                            {status.quizBonusPercent > 0 && (
+                              <span className="text-sky-300 ml-2">
+                                (Base {status.baseVisitPercent}% + Quiz Bonus +{status.quizBonusPercent}%)
+                              </span>
+                            )}
                           </span>
                           <span
                             className={
@@ -974,6 +984,8 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    <LandmarkHighlightReel landmark={lm} compact />
 
                     {/* Personal Tourist Field Note */}
                     <div className="pt-3 border-t border-slate-800">

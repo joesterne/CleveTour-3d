@@ -13,6 +13,7 @@ import {
   HapticEventType,
   HapticFeedbackPulse,
   LandmarkNarrationPayload,
+  LandmarkQuizAttemptResult,
   ProximityNotification,
   ResolvedSpeechWord,
   SpeechBoundarySnapshot,
@@ -41,6 +42,10 @@ import {
 } from './components/TouristProfileAndShare';
 import { ClevelandWeatherWidget } from './components/ClevelandWeatherWidget';
 import { SpeechAudioVisualizer } from './components/SpeechAudioVisualizer';
+import { ClevelandClimateChart } from './components/ClevelandClimateChart';
+import { LandmarkQuizModal } from './components/LandmarkQuizModal';
+import { DistrictAmbientSoundscape } from './components/DistrictAmbientSoundscape';
+import { LandmarkHighlightReel } from './components/LandmarkHighlightReel';
 import {
   Activity,
   Award,
@@ -50,6 +55,7 @@ import {
   ExternalLink,
   Footprints,
   Heart,
+  HelpCircle,
   MapPin,
   Navigation,
   Pause,
@@ -175,6 +181,22 @@ export default function App() {
     }
   });
 
+  const [quizResultsByLandmarkId, setQuizResultsByLandmarkId] = useState<
+    Record<string, LandmarkQuizAttemptResult>
+  >(() => {
+    try {
+      const saved = localStorage.getItem('clevetour_quiz_results');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const quizResultsRef = React.useRef(quizResultsByLandmarkId);
+  quizResultsRef.current = quizResultsByLandmarkId;
+
+  const [activeQuizLandmark, setActiveQuizLandmark] =
+    useState<LandmarkBlueprint | null>(null);
+
   const [offlineMode, setOfflineMode] = useState(false);
   const [livePlacesById, setLivePlacesById] = useState<
     Record<string, LiveGooglePlaceInfo>
@@ -214,6 +236,17 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('clevetour_shared_posts', JSON.stringify(sharedPosts));
   }, [sharedPosts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'clevetour_quiz_results',
+        JSON.stringify(quizResultsByLandmarkId)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [quizResultsByLandmarkId]);
 
   // Foot-Traffic Walking Position & Geofence Push Notification State
   const [trailProgress, setTrailProgress] = useState<number>(0);
@@ -334,6 +367,16 @@ export default function App() {
         return nextVisited;
       });
 
+      // Automatically prompt the 3-question arrival quiz if not yet completed for this landmark
+      if (!quizResultsRef.current[topAlert.landmarkId]) {
+        const arrivedLm = CLEVELAND_LANDMARKS.find(
+          (l) => l.id === topAlert.landmarkId
+        );
+        if (arrivedLm) {
+          setActiveQuizLandmark(arrivedLm);
+        }
+      }
+
       // Fire native browser Notification if granted
       if (
         'Notification' in window &&
@@ -365,6 +408,9 @@ export default function App() {
     fireTourHaptic('LANDMARK_ARRIVAL', nextLm.shortTitle);
     // Allow re-triggering proximity alert if stepping intentionally
     setNotifiedLandmarkIds((prev) => prev.filter((id) => id !== nextLm.id));
+    if (!quizResultsRef.current[nextLm.id]) {
+      setActiveQuizLandmark(nextLm);
+    }
   }, [trailProgress, fireTourHaptic]);
 
   const handleStepWalkerToLandmark = useCallback(
@@ -377,6 +423,9 @@ export default function App() {
       // Trigger subtle landmark arrival haptic pulse ([35, 45, 55] ms)
       fireTourHaptic('LANDMARK_ARRIVAL', lm.shortTitle);
       setNotifiedLandmarkIds((prev) => prev.filter((id) => id !== lm.id));
+      if (!quizResultsRef.current[lm.id]) {
+        setActiveQuizLandmark(lm);
+      }
     },
     [fireTourHaptic]
   );
@@ -483,7 +532,47 @@ export default function App() {
   const passportProgress = evaluatePassportBadges(
     CLEVELAND_LANDMARKS,
     CLEVELAND_PASSPORT_BADGES,
-    visitedIds
+    visitedIds,
+    quizResultsByLandmarkId
+  );
+
+  const handleCompleteLandmarkQuiz = useCallback(
+    (result: LandmarkQuizAttemptResult) => {
+      setQuizResultsByLandmarkId((prev) => {
+        const existing = prev[result.landmarkId];
+        if (existing && existing.correctCount > result.correctCount) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [result.landmarkId]: result,
+        };
+      });
+
+      setVisitedIds((prev) => {
+        if (prev.includes(result.landmarkId)) return prev;
+        const nextVisited = [...prev, result.landmarkId];
+        const unlocked = detectNewlyUnlockedBadges(
+          prev,
+          nextVisited,
+          CLEVELAND_LANDMARKS,
+          CLEVELAND_PASSPORT_BADGES
+        );
+        if (unlocked.length > 0) {
+          setNewlyUnlockedBadgeBanner(unlocked[unlocked.length - 1]);
+        }
+        return nextVisited;
+      });
+
+      if (result.correctCount > 0) {
+        const lm = CLEVELAND_LANDMARKS.find((l) => l.id === result.landmarkId);
+        fireTourHaptic(
+          'BADGE_UNLOCKED',
+          `${lm?.shortTitle || 'Landmark'} Quiz (+${result.bonusProgressPercent}%)`
+        );
+      }
+    },
+    [fireTourHaptic]
   );
 
   // Web Speech API Landmark History Narration State
@@ -1187,6 +1276,7 @@ export default function App() {
                 <Smartphone className="w-3.5 h-3.5" />
                 <span>{hapticsEnabled ? 'Haptics: ON' : 'Haptics: OFF'}</span>
               </button>
+              <DistrictAmbientSoundscape selectedLandmark={selectedLandmark} />
             </div>
           </div>
 
@@ -1332,7 +1422,72 @@ export default function App() {
               hasGoogleMapsApiKey={Boolean(googleMapsApiKey)}
               offlineMode={offlineMode}
               liveLocationsById={liveLocationsById}
+              walkerPosition={walkerPosition}
             />
+
+            {/* Landmark Details Spotlight: Historical Profile, Arrival Quiz, D3 Climate Best-Time Chart & 30s Highlight Reel */}
+            <section
+              aria-label="Selected Landmark Details, Climate Averages and Highlight Reel"
+              data-testid="landmark-details-spotlight"
+              className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+                <div className="space-y-1.5 max-w-3xl">
+                  <div className="text-xs font-mono text-amber-400">
+                    Landmark Details · Stop 0{selectedLandmark.walkingOrder} ·{' '}
+                    {selectedLandmark.districtName} · Completed{' '}
+                    {selectedLandmark.yearCompleted}
+                  </div>
+                  <h2 className="text-xl font-bold text-white">
+                    {livePlacesById[selectedLandmark.id]?.displayName ||
+                      selectedLandmark.shortTitle}
+                  </h2>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {selectedLandmark.summary} · Style:{' '}
+                    <span className="text-slate-100 font-medium">
+                      {selectedLandmark.architecturalStyle}
+                    </span>{' '}
+                    · Architect:{' '}
+                    <span className="text-slate-100 font-medium">
+                      {selectedLandmark.architect}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveQuizLandmark(selectedLandmark)}
+                    data-testid="open-landmark-quiz-btn"
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <HelpCircle className="w-4 h-4 shrink-0" />
+                    <span>
+                      {quizResultsByLandmarkId[selectedLandmark.id]
+                        ? `Historical Quiz (${quizResultsByLandmarkId[selectedLandmark.id].correctCount}/3 · +${quizResultsByLandmarkId[selectedLandmark.id].bonusProgressPercent}%)`
+                        : 'Take 3-Question Historical Quiz'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNarrateLandmarkHistory(selectedLandmark)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Volume2 className="w-4 h-4 text-sky-400" />
+                    <span>Hear History</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+                <div className="xl:col-span-7">
+                  <ClevelandClimateChart landmark={selectedLandmark} />
+                </div>
+                <div className="xl:col-span-5">
+                  <LandmarkHighlightReel landmark={selectedLandmark} />
+                </div>
+              </div>
+            </section>
 
             {/* Interactive Google Maps & Offline Vector Walking Guide */}
             <ClevelandWalkingMap
@@ -1501,15 +1656,26 @@ export default function App() {
                           </div>
                         )}
 
+                        {/* 30-Second Highlight Reel Profile Card Preview */}
+                        <div className="mt-4">
+                          <LandmarkHighlightReel landmark={lm} compact />
+                        </div>
+
                         {/* AR Historical Overlays Preview List */}
                         <div className="mt-4 pt-3 border-t border-slate-800/90 space-y-2">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-mono text-amber-400">
                               AR Historical Fact Overlays ({lm.arFacts.length}):
                             </span>
-                            <span className="text-[10px] font-mono text-slate-400">
-                              Web Speech Audio Ready
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveQuizLandmark(lm)}
+                              className="text-[10px] font-mono text-sky-400 hover:text-sky-300 underline cursor-pointer"
+                            >
+                              {quizResultsByLandmarkId[lm.id]
+                                ? `Quiz ${quizResultsByLandmarkId[lm.id].correctCount}/3 (+${quizResultsByLandmarkId[lm.id].bonusProgressPercent}%)`
+                                : '3-Q Arrival Quiz'}
+                            </button>
                           </div>
                           {lm.arFacts.map((fact) => {
                             const isFactNarrating =
@@ -1852,9 +2018,27 @@ export default function App() {
               setSharedPosts((prev) => [post, ...prev]);
             }}
             initialShareTarget={shareModalTarget}
+            quizResultsByLandmarkId={quizResultsByLandmarkId}
           />
         )}
       </main>
+
+      {/* Arrival 3-Question Historical Quiz Modal */}
+      <LandmarkQuizModal
+        landmark={activeQuizLandmark}
+        isOpen={Boolean(activeQuizLandmark)}
+        existingResult={
+          activeQuizLandmark
+            ? quizResultsByLandmarkId[activeQuizLandmark.id]
+            : undefined
+        }
+        onClose={() => setActiveQuizLandmark(null)}
+        onCompleteQuiz={handleCompleteLandmarkQuiz}
+        onViewBadges={() => {
+          setActiveQuizLandmark(null);
+          setActiveSection('PROFILE_SHARE');
+        }}
+      />
 
       {/* Mobile Ergonomic Bottom Tab Bar (Visible on Mobile Viewports) */}
       <nav
