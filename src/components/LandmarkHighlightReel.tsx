@@ -189,7 +189,6 @@ export const LandmarkHighlightReel: React.FC<LandmarkHighlightReelProps> = ({
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
-    img.src = landmark.heroImage;
     img.onload = () => {
       heroImgRef.current = img;
       const canvas = canvasRef.current;
@@ -198,6 +197,10 @@ export const LandmarkHighlightReel: React.FC<LandmarkHighlightReelProps> = ({
         drawReelFrame(ctx, canvas.width, canvas.height, landmark, 0, img);
       }
     };
+    img.onerror = () => {
+      heroImgRef.current = null;
+    };
+    img.src = landmark.heroImage;
     heroImgRef.current = img;
   }, [landmark]);
 

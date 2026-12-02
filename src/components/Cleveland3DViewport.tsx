@@ -85,6 +85,17 @@ interface Cleveland3DViewportProps {
   walkerPosition?: GeoPoint;
 }
 
+const hasWebGL2Support = (() => {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const ok = Boolean(gl);
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return ok;
+  } catch {
+    return false;
+  }
+})();
+
 const isSoftwareGl = (() => {
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
@@ -98,6 +109,31 @@ const isSoftwareGl = (() => {
     return true;
   }
 })();
+
+class Map3DErrorBoundary extends React.Component<
+  { onError: () => void; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { onError: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch() {
+    this.props.onError();
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return null;
+    }
+    return this.props.children;
+  }
+}
 
 function createProceduralBumpTexture(renderer: THREE.WebGLRenderer): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -213,20 +249,26 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const applyModelVisibilityRef = useRef<(vis: Record<string, boolean>) => void>(() => {});
 
   // Google Maps 3D / Google Earth Photorealistic 3D Tiles Engine State
+  const [google3DFailed, setGoogle3DFailed] = useState<boolean>(false);
   const [viewportEngine, setViewportEngine] = useState<
     'GOOGLE_EARTH_3D' | 'ARCHITECTURAL_3D_AR'
   >(() =>
-    hasGoogleMapsApiKey && !offlineMode ? 'GOOGLE_EARTH_3D' : 'ARCHITECTURAL_3D_AR'
+    hasGoogleMapsApiKey && !offlineMode && hasWebGL2Support
+      ? 'GOOGLE_EARTH_3D'
+      : 'ARCHITECTURAL_3D_AR'
   );
   const [google3DMapMode, setGoogle3DMapMode] = useState<'HYBRID' | 'SATELLITE'>('HYBRID');
   const [google3DOrbiting, setGoogle3DOrbiting] = useState<boolean>(false);
 
-  // Switch gracefully if offlineMode toggles on
+  // Switch gracefully if offlineMode toggles on or Google Maps key/3D becomes unavailable
   useEffect(() => {
-    if (offlineMode && viewportEngine === 'GOOGLE_EARTH_3D') {
+    if (
+      (offlineMode || !hasGoogleMapsApiKey || google3DFailed) &&
+      viewportEngine === 'GOOGLE_EARTH_3D'
+    ) {
       setViewportEngine('ARCHITECTURAL_3D_AR');
     }
-  }, [offlineMode, viewportEngine]);
+  }, [offlineMode, hasGoogleMapsApiKey, google3DFailed, viewportEngine]);
 
   const google3DCameraPose = buildGoogle3DCameraPreset(
     selectedLandmark,
@@ -327,13 +369,17 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         });
       } catch {
         // Fallback direct assignment if flyCameraTo is not yet ready
-        Object.assign(map3DRef.current.map3d, {
-          center: pose.center,
-          range: pose.range,
-          tilt: pose.tilt,
-          heading: pose.heading,
-          roll: pose.roll,
-        });
+        try {
+          Object.assign(map3DRef.current.map3d, {
+            center: pose.center,
+            range: pose.range,
+            tilt: pose.tilt,
+            heading: pose.heading,
+            roll: pose.roll,
+          });
+        } catch {
+          // Ignore if custom element is not yet upgraded
+        }
       }
     }
   }, [selectedLandmark, liveLocationsById]);
@@ -707,11 +753,16 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const width = mount.clientWidth || 960;
     const height = mount.clientHeight || 600;
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: !isSoftwareGl,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+    } catch {
+      return;
+    }
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
@@ -1523,6 +1574,23 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     captureViewportSnapshotRef.current = () => {
       try {
         renderer.render(scene, camera);
+        const videoEl = videoRef.current;
+        if (
+          videoEl &&
+          videoEl.readyState >= 2 &&
+          videoEl.videoWidth > 0 &&
+          videoEl.videoHeight > 0
+        ) {
+          const composite = document.createElement('canvas');
+          composite.width = renderer.domElement.width || 960;
+          composite.height = renderer.domElement.height || 600;
+          const ctx = composite.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(videoEl, 0, 0, composite.width, composite.height);
+            ctx.drawImage(renderer.domElement, 0, 0, composite.width, composite.height);
+            return composite.toDataURL('image/png');
+          }
+        }
         return renderer.domElement.toDataURL('image/png');
       } catch {
         return null;
@@ -1672,95 +1740,108 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         {/* Actual Google Maps 3D / Google Earth Photorealistic 3D Tiles Layer (<gmp-map-3d>) */}
         {viewportEngine === 'GOOGLE_EARTH_3D' &&
           hasGoogleMapsApiKey &&
+          hasWebGL2Support &&
+          !google3DFailed &&
           !offlineMode && (
             <div
               className="absolute inset-0 z-[5] w-full h-full"
               data-testid="google-earth-3d-viewport-layer"
             >
-              <Map3D
-                ref={map3DRef}
-                id="cleveland-photorealistic-3d-map"
-                mode={
-                  google3DMapMode === 'HYBRID'
-                    ? MapMode.HYBRID
-                    : MapMode.SATELLITE
-                }
-                defaultCenter={google3DCameraPose.center}
-                defaultRange={google3DCameraPose.range}
-                defaultTilt={google3DCameraPose.tilt}
-                defaultHeading={google3DCameraPose.heading}
-                defaultRoll={0}
-                onCameraChanged={handleGoogle3DCameraChanged}
-                internalUsageAttributionIds={[
-                  'gmp_mcp_codeassist_v1_aistudio',
-                ]}
-                style={{ width: '100%', height: '100%' }}
+              <Map3DErrorBoundary
+                onError={() => {
+                  setGoogle3DFailed(true);
+                  setViewportEngine('ARCHITECTURAL_3D_AR');
+                }}
               >
-                {/* 3D Elevated Walking Corridor Polyline across Cleveland Landmarks */}
-                {modelVisibility['walking-trail'] !== false && (
-                  <Polyline3D
-                    path={google3DCorridorCoords}
-                    altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
-                    strokeColor="#f59e0b"
-                    outerColor="#0f172a"
-                    strokeWidth={8}
-                    outerWidth={0.25}
-                    extruded
-                  />
-                )}
+                <Map3D
+                  ref={map3DRef}
+                  id="cleveland-photorealistic-3d-map"
+                  mode={
+                    google3DMapMode === 'HYBRID'
+                      ? MapMode.HYBRID
+                      : MapMode.SATELLITE
+                  }
+                  defaultCenter={google3DCameraPose.center}
+                  defaultRange={google3DCameraPose.range}
+                  defaultTilt={google3DCameraPose.tilt}
+                  defaultHeading={google3DCameraPose.heading}
+                  defaultRoll={0}
+                  onCameraChanged={handleGoogle3DCameraChanged}
+                  onError={() => {
+                    setGoogle3DFailed(true);
+                    setViewportEngine('ARCHITECTURAL_3D_AR');
+                  }}
+                  internalUsageAttributionIds={[
+                    'gmp_mcp_codeassist_v1_aistudio',
+                  ]}
+                  style={{ width: '100%', height: '100%' }}
+                >
+                  {/* 3D Elevated Walking Corridor Polyline across Cleveland Landmarks */}
+                  {modelVisibility['walking-trail'] !== false && (
+                    <Polyline3D
+                      path={google3DCorridorCoords}
+                      altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                      strokeColor="#f59e0b"
+                      outerColor="#0f172a"
+                      strokeWidth={8}
+                      outerWidth={0.25}
+                      extruded
+                    />
+                  )}
 
-                {/* 3D Extruded Pins for visible Iconic Cleveland Landmarks */}
-                {landmarks
-                  .filter((lm) => modelVisibility[lm.id] !== false)
-                  .map((lm) => {
-                    const liveLoc = liveLocationsById?.[lm.id];
-                    const isCurrent = lm.id === selectedLandmark.id;
-                    return (
-                      <Marker3D
-                        key={`g3d-lm-${lm.id}`}
-                        position={{
-                          lat: liveLoc?.lat ?? lm.tourAnchor.lat,
-                          lng: liveLoc?.lng ?? lm.tourAnchor.lng,
-                          altitude: isCurrent ? 78 : 45,
-                        }}
-                        altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
-                        extruded
-                        label={`0${lm.walkingOrder}. ${lm.shortTitle} (${lm.yearCompleted})`}
-                        title={`${lm.shortTitle} — ${lm.architecturalStyle}`}
-                        onClick={() => {
-                          onSelectLandmark(lm);
-                          onSelectFact(lm.arFacts[0] || null);
-                        }}
-                      />
-                    );
-                  })}
+                  {/* 3D Extruded Pins for visible Iconic Cleveland Landmarks */}
+                  {landmarks
+                    .filter((lm) => modelVisibility[lm.id] !== false)
+                    .map((lm) => {
+                      const liveLoc = liveLocationsById?.[lm.id];
+                      const isCurrent = lm.id === selectedLandmark.id;
+                      return (
+                        <Marker3D
+                          key={`g3d-lm-${lm.id}`}
+                          position={{
+                            lat: liveLoc?.lat ?? lm.tourAnchor.lat,
+                            lng: liveLoc?.lng ?? lm.tourAnchor.lng,
+                            altitude: isCurrent ? 78 : 45,
+                          }}
+                          altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                          extruded
+                          label={`0${lm.walkingOrder}. ${lm.shortTitle} (${lm.yearCompleted})`}
+                          title={`${lm.shortTitle} — ${lm.architecturalStyle}`}
+                          onClick={() => {
+                            onSelectLandmark(lm);
+                            onSelectFact(lm.arFacts[0] || null);
+                          }}
+                        />
+                      );
+                    })}
 
-                {/* 3D Spatial AR Historical Fact Markers Projected at Real Altitude around Active Landmark */}
-                {arLensActive &&
-                  modelVisibility[selectedLandmark.id] !== false &&
-                  filteredArFacts.map((fact) => {
-                    const geoPin = computeARFactGeoAltitudePoint(
-                      selectedLandmark,
-                      fact,
-                      liveLocationsById?.[selectedLandmark.id] || null
-                    );
-                    return (
-                      <Marker3D
-                        key={`g3d-fact-${fact.id}`}
-                        position={{
-                          lat: geoPin.lat,
-                          lng: geoPin.lng,
-                          altitude: geoPin.altitudeMeters,
-                        }}
-                        altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
-                        extruded
-                        label={`[AR ${fact.year}] ${fact.title}`}
-                        title={`${fact.eraLabel}: ${fact.title}`}
-                        onClick={() => onSelectFact(fact)}
-                      />
-                    );
-                  })}
-              </Map3D>
+                  {/* 3D Spatial AR Historical Fact Markers Projected at Real Altitude around Active Landmark */}
+                  {arLensActive &&
+                    modelVisibility[selectedLandmark.id] !== false &&
+                    filteredArFacts.map((fact) => {
+                      const geoPin = computeARFactGeoAltitudePoint(
+                        selectedLandmark,
+                        fact,
+                        liveLocationsById?.[selectedLandmark.id] || null
+                      );
+                      return (
+                        <Marker3D
+                          key={`g3d-fact-${fact.id}`}
+                          position={{
+                            lat: geoPin.lat,
+                            lng: geoPin.lng,
+                            altitude: geoPin.altitudeMeters,
+                          }}
+                          altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                          extruded
+                          label={`[AR ${fact.year}] ${fact.title}`}
+                          title={`${fact.eraLabel}: ${fact.title}`}
+                          onClick={() => onSelectFact(fact)}
+                        />
+                      );
+                    })}
+                </Map3D>
+              </Map3DErrorBoundary>
             </div>
           )}
 
@@ -2285,13 +2366,16 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                     <Share2 className="w-3.5 h-3.5" />
                     <span>
                       3D AR View & Historical Discovery Social Share · Stop 0
-                      {selectedLandmark.walkingOrder}
+                      {selectedLandmark.walkingOrder} · {selectedLandmark.districtName}
                     </span>
                   </div>
                   <h3 className="text-base font-bold text-white mt-0.5">
                     Share {activeSharePayload.landmarkTitle} —{' '}
                     {activeSharePayload.factTitle}
                   </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {selectedLandmark.architecturalStyle} · {selectedLandmark.architect} ({selectedLandmark.yearCompleted})
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -2741,11 +2825,11 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
           {/* Row 2: AR Lens Toggle, Era Time-Slider, Material Finish & Camera Reset */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5">
-            <div className="flex items-center gap-2">
+            <div className="ar-lens-controls flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={onToggleArLens}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   arLensActive
                     ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
                     : 'bg-slate-800 text-slate-300 border border-slate-700'
@@ -2758,7 +2842,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               <button
                 type="button"
                 onClick={toggleLiveCameraStream}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   cameraFeedActive
                     ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
                     : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
@@ -2766,6 +2850,38 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span>{cameraFeedActive ? 'Stop Camera' : 'AR Camera Feed'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(selectedLandmark.id)}
+                aria-pressed={isFavorite}
+                aria-label={
+                  isFavorite
+                    ? `Remove ${selectedLandmark.shortTitle} from favorites`
+                    : `Save ${selectedLandmark.shortTitle} to favorites`
+                }
+                data-testid="ar-lens-favorite-btn"
+                title={isFavorite ? 'Remove from favorites' : 'Save landmark as favorite'}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isFavorite
+                    ? 'bg-rose-500/20 border-rose-500/50 text-rose-400 hover:bg-rose-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+              >
+                <Heart className="w-3.5 h-3.5" fill={isFavorite ? 'currentColor' : 'none'} />
+                <span>{isFavorite ? 'Favorited' : 'Favorite'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenDirectARShare(selectedFact)}
+                data-testid="share-ar-view-btn"
+                aria-label={`Share AR View for ${selectedLandmark.shortTitle}`}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share AR View</span>
               </button>
             </div>
 

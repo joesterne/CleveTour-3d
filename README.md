@@ -1,0 +1,177 @@
+# CleveTour 3D — Cleveland Historical AR & Walking Guide
+
+**CleveTour 3D** is an interactive 3D and Augmented Reality (AR) pedestrian walking tour of Cleveland, Ohio's most iconic architectural and civic landmarks. Built with **React 19, TypeScript, Vite, Tailwind CSS v4, Three.js, D3.js, Web Audio / Web Speech / Vibration APIs, and Google Maps Platform**, it combines photorealistic 3D mapping, custom procedural Three.js landmark geometry, GPS geofencing, spatial audio, historical climate charts, arrival quizzes, and offline district pack management with ViroReact AR code export.
+
+---
+
+## Table of Contents
+
+1. [Key Features](#key-features)
+2. [Curated 6-Stop Cleveland Walking Trail](#curated-6-stop-cleveland-walking-trail)
+3. [Tech Stack & Web APIs](#tech-stack--web-apis)
+4. [Project Structure](#project-structure)
+5. [Getting Started](#getting-started)
+6. [Environment Variables](#environment-variables)
+7. [Available Scripts & Testing](#available-scripts--testing)
+8. [Offline & Fallback Resilience](#offline--fallback-resilience)
+
+---
+
+## Key Features
+
+### 1. Dual-Engine 3D & AR Viewport (`Cleveland3DViewport`)
+- **Three.js Procedural 3D Architectural Skyline**: Custom multi-part 3D architectural models for all 6 landmarks (Berea sandstone textures, PBR materials, Clay and Wireframe modes, skyline context trees, and walking corridor trail) with per-model visibility toggles (`Show All`, `Hide All`, individual stops).
+- **Google Maps Photorealistic 3D Tiles (`<Map3D>`)**: Hybrid and Satellite 3D Earth views with smooth camera fly-to presets, 360° orbit fly-around, and altitude-anchored 3D historical markers (guarded with WebGL2 detection and automatic fallback to the Three.js engine).
+- **Spatial AR Lens Overlay & `.ar-lens-controls`**:
+  - Toggle projected 3D historical fact nodes anchored in screen space, filterable by **Historical Era slider (`1890–2026`)** and **Fact Category** (`Architecture`, `Engineering`, `Civic History`, `Cultural Milestone`).
+  - **AR Camera Feed**: Live `getUserMedia` WebRTC camera passthrough behind the 3D AR scene.
+  - **Favorite (`Heart`) Toggle**: Toggle the active landmark in the global favorites list (`localStorage`-persisted and synced across all cards, headers, and the Passport).
+  - **Share AR View**: Captures the live 3D canvas (compositing the live camera feed when active) and opens an instant share modal pre-filled with landmark metadata, sightline heading, GPS coordinates, social share links, clipboard copy, PNG snapshot download, and a jump-to-Postcard Studio button.
+- **Transparent 3D Next-Landmark Compass & Gyroscope Overlay**: Top-right 3D compass needle and lower-left gimbal driven by the `DeviceOrientationEvent` API (with manual yaw calibration slider) to guide walkers toward the next stop along the route.
+
+### 2. Live Google Maps Pedestrian Guide & Offline Vector Map (`ClevelandWalkingMap`)
+- **Pedestrian Routes & Places (New)**: Computes live walking legs and full 6-stop trail telemetry via Google Routes API, hydrates landmark photos, ratings, editorial summaries, and reviews via Places API (New), and lets users search nearby cafes, restaurants, museums, and RTA transit stations.
+- **360° Street-Level Vista Split View**: Interactive azimuth/tilt panning view paired with deep links into Google Street View.
+- **Google Earth 3D & Offline Topographic Vector Trail**: Dedicated 3D corridor map and a full Lake Erie / Cuyahoga River SVG vector fallback with 180m geofence rings when offline or unkeyed.
+
+### 3. Pedestrian Telemetry, Geofencing & Haptics (`App.tsx` + `tourLogic.ts`)
+- **Interactive Walk Simulator & Live GPS Sync**: Scrub continuously along the 6-stop corridor (`interpolateTrailPosition`) or sync real browser geolocation (`navigator.geolocation`).
+- **180m Geofence Push Notifications**: Triggers arrival alerts as the walker approaches each landmark (`evaluateProximityGeofences`), logging discoveries in the Geofence Push Notification Log.
+- **Web Vibration API Tactile Haptics**: Fires distinct vibration patterns for landmark arrival, badge unlocks, and proximity alerts, accompanied by a live telemetry indicator strip.
+
+### 4. Spatial Audio Guide, Speech Visualizer & District Soundscape
+- **Web Speech API Narration (`SpeechAudioVisualizer`)**: Reads landmark histories and individual AR facts aloud at `0.9x`, `1.0x`, or `1.2x` pace with pause/resume, live word-level transcript highlighting, a real-time phonetic canvas visualizer, and Web Audio HRTF 3D spatial panning relative to user GPS vs. landmark GPS.
+- **Dynamic District Ambient Soundscape (`DistrictAmbientSoundscape`)**: Procedural Web Audio API soundscapes that adapt dynamically to the active landmark's district (`City`, `Harbor`, `Industrial`).
+
+### 5. Landmark Spotlight: Climate Chart, Arrival Quiz & Highlight Reel
+- **D3 Historical Climate & Best-Time Chart (`ClevelandClimateChart`)**: D3.js hourly temperature, comfort, and crowd curve highlighting the optimal times of day to visit each Cleveland landmark.
+- **3-Question Historical Arrival Quiz (`LandmarkQuizModal`)**: Interactive arrival quiz awarding bonus progress (`+30%` max per landmark) toward district Passport Badges.
+- **30-Second Highlight Reel (`LandmarkHighlightReel`)**: Animated canvas-rendered 30-second landmark spotlight reel with historical milestones, architectural framing, and play/pause/scrub controls.
+- **Live Cleveland Weather Widget (`ClevelandWeatherWidget`)**: Fetches live Open-Meteo conditions and a 4-hour walking forecast with tailored pedestrian advisories.
+
+### 6. Offline District Packs, ViroReact AR Export & Explorer Passport
+- **Offline District Manager (`OfflineDistrictManager`)**: Download/remove offline district bundles (`Downtown Core`, `Lakefront Harbor`, `Cuyahoga & Ohio City`) with MB coverage tracking and a live **ViroReact JSX (`ViroARSceneNavigator` / `ViroNode`)** code generator for React Native mobile AR export.
+- **Tourist Profile, Badges & Postcard Studio (`TouristProfileAndShare`)**: Persistent explorer profile, district digital achievement stickers, custom field notes, favorites management, and a community discovery postcard feed.
+
+---
+
+## Curated 6-Stop Cleveland Walking Trail
+
+| Stop | Landmark | Year | District | Coordinates |
+| :--- | :--- | :--- | :--- | :--- |
+| **01** | **Terminal Tower** | 1930 | Public Square & Civic Core | `41.4984°N, 81.6937°W` |
+| **02** | **The Arcade Cleveland** | 1890 | Historic Euclid Corridor | `41.4998°N, 81.6902°W` |
+| **03** | **Rock & Roll Hall of Fame** | 1995 | North Coast Harbor & Lakefront | `41.5085°N, 81.6954°W` |
+| **04** | **Harbor Pierhead & Lakefront** | 1911 | Lake Erie Breakwall & Script Vista | `41.5052°N, 81.7012°W` |
+| **05** | **Guardians of Traffic** | 1932 | Cuyahoga Valley & Hope Bridge | `41.4888°N, 81.6958°W` |
+| **06** | **West Side Market** | 1912 | Ohio City Market District | `41.4847°N, 81.7031°W` |
+
+---
+
+## Tech Stack & Web APIs
+
+- **Frontend Framework**: React 19, TypeScript, Vite 8
+- **Styling**: Tailwind CSS v4 (`@tailwindcss/vite`), Lucide React icons, Motion
+- **3D & Visualization**: `three` (with `OrbitControls` & `RoomEnvironment`), `d3`
+- **Mapping**: `@vis.gl/react-google-maps` (`Map`, `Map3D`, `AdvancedMarker`, `Marker3D`, `Polyline3D`, Places API New, Routes API)
+- **Browser APIs**:
+  - `WebGL` / `WebGL2`
+  - `Web Audio API` (HRTF `PannerNode` & procedural district soundscapes)
+  - `Web Speech API` (`speechSynthesis` with word boundary tracking)
+  - `Web Vibration API` (`navigator.vibrate`)
+  - `MediaDevices.getUserMedia` (AR camera passthrough)
+  - `DeviceOrientationEvent` (3D gyroscope compass alignment)
+  - `Geolocation API` & `localStorage` persistence
+
+---
+
+## Project Structure
+
+```text
+.
+├── index.html                          # HTML entry point & synced metadata
+├── metadata.json                       # Applet metadata & requested browser permissions
+├── package.json                        # Dependencies and npm scripts
+├── tsconfig.json                       # TypeScript configuration
+├── vite.config.ts                      # Vite build and dev server config
+├── .env.example                        # Environment variable template
+└── src
+    ├── main.tsx                        # React root mount & Maps quota/billing error listeners
+    ├── App.tsx                         # Global state, localStorage persistence, navigation, telemetry
+    ├── index.css                       # Global Tailwind CSS v4 import & base styles
+    ├── assets/images/                  # Local landmark & texture imagery
+    ├── data
+    │   └── clevelandLandmarks.ts       # 6 landmarks, 13 AR nodes, offline packs, badges, quizzes
+    ├── utils
+    │   ├── tourLogic.ts                # Geodesic math, geofencing, badges, weather, compass, quizzes
+    │   └── tourLogic.test.ts           # Unit test suite (Node test runner via tsx)
+    └── components
+        ├── Cleveland3DViewport.tsx     # Three.js + Google Map3D viewport, .ar-lens-controls, AR share modal
+        ├── ClevelandWalkingMap.tsx     # Google Maps 2D/3D, Places, Routes, 360° Vista, Offline Vector Map
+        ├── ClevelandClimateChart.tsx   # D3 historical climate & best-time-to-visit visualization
+        ├── ClevelandWeatherWidget.tsx  # Live Open-Meteo Cleveland weather & walking advisory
+        ├── DistrictAmbientSoundscape.tsx # Dynamic Web Audio district soundscape generator
+        ├── LandmarkHighlightReel.tsx   # 30-second animated canvas landmark highlight reel
+        ├── LandmarkQuizModal.tsx       # 3-question arrival quiz awarding badge progress
+        ├── OfflineDistrictManager.tsx  # Offline district pack downloader & ViroReact JSX exporter
+        ├── SpeechAudioVisualizer.tsx   # Phonetic audio visualizer & HRTF 3D spatial speech audio
+        └── TouristProfileAndShare.tsx  # Passport badges, favorites, field notes & Postcard Studio
+```
+
+---
+
+## Getting Started
+
+### Prerequisites
+- **Node.js** 20+ (with `npm` or `bun`)
+
+### Installation & Local Development
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Configure environment variables (optional for offline-first mode)
+cp .env.example .env
+
+# 3. Start the Vite development server on port 3000
+npm run dev
+```
+
+Open `http://localhost:3000` in your browser.
+
+---
+
+## Environment Variables
+
+See `.env.example` for all supported variables:
+
+| Variable | Required | Purpose |
+| :--- | :--- | :--- |
+| `VITE_GOOGLE_MAPS_API_KEY` | Optional | Enables live Google Maps 2D, Photorealistic 3D Tiles (`<Map3D>`), Places API (New), and pedestrian Routes API. |
+| `GOOGLE_MAPS_PLATFORM_KEY` | Optional | Alternative server/platform key fallback checked at build/runtime. |
+| `GEMINI_API_KEY` | Optional | Reserved for server-side Gemini API integrations. |
+| `APP_URL` | Optional | Hosted deployment URL for self-referential links. |
+
+> **Note:** If no Google Maps API key is configured, CleveTour 3D automatically operates in **Offline-First Mode**, rendering the interactive Three.js 3D architectural skyline, offline topographic vector trail, 360° street vista simulator, climate charts, audio narration, and arrival quizzes without errors.
+
+---
+
+## Available Scripts & Testing
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Starts Vite dev server on port `3000` (`--host=0.0.0.0`) |
+| `npm run build` | Builds the production bundle into `dist/` |
+| `npm run preview` | Previews the production `dist/` build locally |
+| `npm run lint` | Runs strict TypeScript type-checking (`tsc --noEmit`) |
+| `npm run clean` | Removes `dist/` and temporary build artifacts |
+| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 25-test unit suite covering geospatial math, geofences, badges, weather parsing, 3D compass alignment, and quizzes |
+
+---
+
+## Offline & Fallback Resilience
+
+- **API-Keyless Safe Boot**: `<APIProvider>` is conditionally mounted only when a valid Google Maps API key is present and has not errored, preventing unkeyed cross-origin script errors.
+- **WebGL2 & ErrorBoundary Guards**: Both 3D map layers (`Cleveland3DViewport` and `ClevelandWalkingMap`) probe for WebGL2 support and wrap `<Map3D>` / `<GoogleMap>` in React Error Boundaries that gracefully fall back to the Three.js architectural mesh or offline vector trail if hardware acceleration or quota limits fail.
+- **Persistent Tourist State**: Favorites, visited landmarks, field notes, offline district downloads, quiz scores, haptic settings, and shared discovery postcards persist automatically in `localStorage`.

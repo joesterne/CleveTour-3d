@@ -766,23 +766,37 @@ export default function App() {
     };
   }, []);
 
+  const [mapsApiLoadError, setMapsApiLoadError] = useState(false);
+
   const googleMapsApiKey =
     (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
     (process.env.GOOGLE_MAPS_PLATFORM_KEY as string) ||
     (process.env.GOOGLE_MAPS_API_KEY as string) ||
     '';
 
+  const hasWorkingMapsApi = Boolean(googleMapsApiKey) && !mapsApiLoadError;
+
+  useEffect(() => {
+    const handleWindowError = (event: ErrorEvent) => {
+      if (
+        event.message === 'Script error.' &&
+        !event.filename &&
+        event.lineno === 0 &&
+        document.querySelector('script[src*="maps.googleapis.com"]')
+      ) {
+        event.preventDefault();
+        setMapsApiLoadError(true);
+      }
+    };
+    window.addEventListener('error', handleWindowError);
+    return () => window.removeEventListener('error', handleWindowError);
+  }, []);
+
   const liveLocationsById = Object.fromEntries(
     Object.entries(livePlacesById).map(([id, pl]) => [id, pl.location])
   );
 
-  return (
-    <APIProvider
-      apiKey={googleMapsApiKey}
-      libraries={['maps3d', 'marker', 'places', 'routes']}
-      language="en"
-      region="US"
-    >
+  const appContent = (
     <div className="min-h-screen bg-[#0b111e] text-slate-100 flex flex-col">
       {/* Mandatory Google Maps Platform Demo Key Quota Banner */}
       {gmpQuotaExceeded && (
@@ -1276,7 +1290,6 @@ export default function App() {
                 <Smartphone className="w-3.5 h-3.5" />
                 <span>{hapticsEnabled ? 'Haptics: ON' : 'Haptics: OFF'}</span>
               </button>
-              <DistrictAmbientSoundscape selectedLandmark={selectedLandmark} />
             </div>
           </div>
 
@@ -1341,6 +1354,9 @@ export default function App() {
               </button>
             </div>
           )}
+
+          {/* Dynamic District Ambient Soundscape (Web Audio API) */}
+          <DistrictAmbientSoundscape selectedLandmark={selectedLandmark} />
 
           {/* Above-the-Fold Live Google Maps Places API (New) Grounding Strip */}
           {livePlacesById[selectedLandmark.id] && (
@@ -1419,7 +1435,7 @@ export default function App() {
               isOfflineAvailable={offlineStats.isLandmarkAvailableOffline(
                 selectedLandmark.id
               )}
-              hasGoogleMapsApiKey={Boolean(googleMapsApiKey)}
+              hasGoogleMapsApiKey={hasWorkingMapsApi}
               offlineMode={offlineMode}
               liveLocationsById={liveLocationsById}
               walkerPosition={walkerPosition}
@@ -1504,6 +1520,7 @@ export default function App() {
               onToggleOfflineMode={() => setOfflineMode((prev) => !prev)}
               livePlacesById={livePlacesById}
               onPlaceLoaded={handlePlaceLoaded}
+              mapsApiFailed={mapsApiLoadError}
             />
 
             {/* Curated 6-Stop Architectural & AR Historical Fact Directory with Live Google Maps Grounding */}
@@ -1818,6 +1835,7 @@ export default function App() {
               onToggleOfflineMode={() => setOfflineMode((prev) => !prev)}
               livePlacesById={livePlacesById}
               onPlaceLoaded={handlePlaceLoaded}
+              mapsApiFailed={mapsApiLoadError}
             />
 
             {/* Step-by-Step Pedestrian Trail & Proximity Push Log */}
@@ -2087,6 +2105,21 @@ export default function App() {
         </button>
       </nav>
     </div>
-    </APIProvider>
   );
+
+  if (hasWorkingMapsApi) {
+    return (
+      <APIProvider
+        apiKey={googleMapsApiKey}
+        libraries={['maps3d', 'marker', 'places', 'routes']}
+        language="en"
+        region="US"
+        onError={() => setMapsApiLoadError(true)}
+      >
+        {appContent}
+      </APIProvider>
+    );
+  }
+
+  return appContent;
 }

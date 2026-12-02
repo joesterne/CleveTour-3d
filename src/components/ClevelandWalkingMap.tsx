@@ -867,6 +867,37 @@ const LandmarkPinMarker: React.FC<LandmarkPinMarkerProps> = ({
   );
 };
 
+const hasWebGL2Support = (() => {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const ok = Boolean(gl);
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return ok;
+  } catch {
+    return false;
+  }
+})();
+
+class WalkingMapErrorBoundary extends React.Component<
+  { onError: () => void; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { onError: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    this.props.onError();
+  }
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
+
 interface ClevelandWalkingMapProps {
   landmarks: LandmarkBlueprint[];
   selectedLandmark: LandmarkBlueprint;
@@ -877,6 +908,7 @@ interface ClevelandWalkingMapProps {
   onToggleOfflineMode: () => void;
   livePlacesById: Record<string, LiveGooglePlaceInfo>;
   onPlaceLoaded: (landmarkId: string, info: LiveGooglePlaceInfo) => void;
+  mapsApiFailed?: boolean;
 }
 
 export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
@@ -889,6 +921,7 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
   onToggleOfflineMode,
   livePlacesById,
   onPlaceLoaded,
+  mapsApiFailed = false,
 }) => {
   const apiKey =
     (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
@@ -896,9 +929,13 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
     (process.env.GOOGLE_MAPS_API_KEY as string) ||
     '';
 
+  const canUseLiveMaps = Boolean(apiKey) && !mapsApiFailed && !offlineMode;
+
   const [mapMode, setMapMode] = useState<
     'HYBRID_GOOGLE' | 'STREET_VIEW_SPLIT' | 'GOOGLE_EARTH_3D' | 'OFFLINE_VECTOR'
-  >(offlineMode ? 'OFFLINE_VECTOR' : 'STREET_VIEW_SPLIT');
+  >(!canUseLiveMaps ? 'OFFLINE_VECTOR' : 'STREET_VIEW_SPLIT');
+
+  const [google3DFailed, setGoogle3DFailed] = useState(false);
 
   const walkingMap3DRef = useRef<Map3DRef | null>(null);
   const walking3DCameraPose = buildGoogle3DCameraPreset(
@@ -964,12 +1001,12 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
   const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
 
   useEffect(() => {
-    if (offlineMode) {
+    if (!canUseLiveMaps) {
       setMapMode('OFFLINE_VECTOR');
     } else if (mapMode === 'OFFLINE_VECTOR') {
       setMapMode('STREET_VIEW_SPLIT');
     }
-  }, [offlineMode]);
+  }, [canUseLiveMaps]);
 
   const targetCoords =
     selectedNearbyPlace?.location || selectedLandmark.tourAnchor;
@@ -1036,7 +1073,15 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setMapMode('GOOGLE_EARTH_3D')}
+              onClick={() => {
+                if (!canUseLiveMaps) {
+                  setMapMode('OFFLINE_VECTOR');
+                } else if (!hasWebGL2Support || google3DFailed) {
+                  setMapMode('STREET_VIEW_SPLIT');
+                } else {
+                  setMapMode('GOOGLE_EARTH_3D');
+                }
+              }}
               data-testid="walking-map-google-earth-3d-btn"
               className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 mapMode === 'GOOGLE_EARTH_3D'
@@ -1159,7 +1204,16 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
 
       {/* Main Map, Google Earth 3D & 360° Street View Container (Explicit CSS height per CF2) */}
       <div className="relative w-full h-[460px] bg-[#0b1324]">
-        {mapMode === 'GOOGLE_EARTH_3D' && apiKey && !offlineMode ? (
+        {mapMode === 'GOOGLE_EARTH_3D' &&
+        canUseLiveMaps &&
+        hasWebGL2Support &&
+        !google3DFailed ? (
+          <WalkingMapErrorBoundary
+            onError={() => {
+              setGoogle3DFailed(true);
+              setMapMode('OFFLINE_VECTOR');
+            }}
+          >
           <div
             className="relative w-full h-full"
             data-testid="walking-map-google-earth-3d-view"
@@ -1173,6 +1227,10 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
               defaultTilt={walking3DCameraPose.tilt}
               defaultHeading={walking3DCameraPose.heading}
               defaultRoll={0}
+              onError={() => {
+                setGoogle3DFailed(true);
+                setMapMode('OFFLINE_VECTOR');
+              }}
               internalUsageAttributionIds={[
                 'gmp_mcp_codeassist_v1_aistudio',
               ]}
@@ -1242,7 +1300,9 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
               ))}
             </Map3D>
           </div>
-        ) : mapMode !== 'OFFLINE_VECTOR' && apiKey && !offlineMode ? (
+          </WalkingMapErrorBoundary>
+        ) : mapMode !== 'OFFLINE_VECTOR' && canUseLiveMaps ? (
+          <WalkingMapErrorBoundary onError={() => setMapMode('OFFLINE_VECTOR')}>
           <div
             className={`w-full h-full grid ${
               mapMode === 'STREET_VIEW_SPLIT'
@@ -1351,6 +1411,7 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
               </div>
             )}
           </div>
+          </WalkingMapErrorBoundary>
         ) : (
           /* High-Precision Offline Topographic Vector Map of Cleveland */
           <div
