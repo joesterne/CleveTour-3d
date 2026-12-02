@@ -2309,6 +2309,138 @@ export function countVisibleLandmarkModels(
   return { visibleCount, totalCount };
 }
 
+export interface TemporaryLiveLocationShareLink {
+  url: string;
+  landmarkId: string;
+  landmarkTitle: string;
+  walkerPosition: GeoPoint;
+  coordinatesLabel: string;
+  token: string;
+  ttlMinutes: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+  expiresAtIso: string;
+}
+
+export interface ParsedLiveLocationShareParams {
+  landmark: LandmarkBlueprint;
+  walkerPosition: GeoPoint;
+  token: string;
+  expiresAtMs: number;
+  isExpired: boolean;
+}
+
+/**
+ * Generates a short share token and builds a temporary shareable URL
+ * encoding the active landmark ID, walker coordinates, and TTL expiry.
+ */
+export function buildTemporaryLiveLocationShareLink(params: {
+  landmarkId: string;
+  landmarkTitle: string;
+  walkerPosition: GeoPoint;
+  baseUrl?: string;
+  ttlMinutes?: number;
+  nowMs?: number;
+  token?: string;
+}): TemporaryLiveLocationShareLink {
+  const ttlMinutes = Math.max(1, Math.min(1440, Math.round(params.ttlMinutes ?? 30)));
+  const createdAtMs =
+    typeof params.nowMs === 'number' && Number.isFinite(params.nowMs)
+      ? Math.round(params.nowMs)
+      : Date.now();
+  const expiresAtMs = createdAtMs + ttlMinutes * 60 * 1000;
+
+  const rawToken =
+    params.token && params.token.trim().length > 0
+      ? params.token.trim()
+      : `clv-${createdAtMs.toString(36).slice(-5)}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}`;
+
+  const lat = Number(params.walkerPosition.lat.toFixed(6));
+  const lng = Number(params.walkerPosition.lng.toFixed(6));
+  const latHemisphere = lat >= 0 ? 'N' : 'S';
+  const lngHemisphere = lng <= 0 ? 'W' : 'E';
+  const coordinatesLabel = `${Math.abs(lat).toFixed(4)}°${latHemisphere}, ${Math.abs(
+    lng
+  ).toFixed(4)}°${lngHemisphere}`;
+
+  const rawBase = (params.baseUrl || 'https://clevetour3d.app/').trim();
+  const cleanBase = rawBase.split('?')[0].split('#')[0] || 'https://clevetour3d.app/';
+
+  const query = new URLSearchParams({
+    liveLocation: '1',
+    landmark: params.landmarkId,
+    lat: lat.toFixed(6),
+    lng: lng.toFixed(6),
+    expiresAt: String(expiresAtMs),
+    token: rawToken,
+  });
+
+  return {
+    url: `${cleanBase}?${query.toString()}`,
+    landmarkId: params.landmarkId,
+    landmarkTitle: params.landmarkTitle,
+    walkerPosition: { lat, lng },
+    coordinatesLabel,
+    token: rawToken,
+    ttlMinutes,
+    createdAtMs,
+    expiresAtMs,
+    expiresAtIso: new Date(expiresAtMs).toISOString(),
+  };
+}
+
+/**
+ * Parses and validates an incoming temporary live-location share query string.
+ * Returns null if the query string does not represent a live-location share link
+ * or contains invalid landmark/coordinate parameters.
+ */
+export function parseTemporaryLiveLocationShareParams(
+  search: string,
+  landmarks: LandmarkBlueprint[],
+  nowMs: number = Date.now()
+): ParsedLiveLocationShareParams | null {
+  if (!search || !search.trim()) return null;
+
+  const normalizedSearch = search.startsWith('?') ? search.slice(1) : search;
+  const params = new URLSearchParams(normalizedSearch);
+
+  if (params.get('liveLocation') !== '1') return null;
+
+  const landmarkId = params.get('landmark')?.trim() || '';
+  const landmark = landmarks.find((lm) => lm.id === landmarkId);
+  if (!landmark) return null;
+
+  const lat = Number(params.get('lat'));
+  const lng = Number(params.get('lng'));
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+
+  const expiresAtMs = Number(params.get('expiresAt'));
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) {
+    return null;
+  }
+
+  const token = (params.get('token') || '').trim() || 'shared';
+
+  return {
+    landmark,
+    walkerPosition: { lat, lng },
+    token,
+    expiresAtMs,
+    isExpired: nowMs > expiresAtMs,
+  };
+}
+
 
 
 

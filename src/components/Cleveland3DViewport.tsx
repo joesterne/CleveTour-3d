@@ -20,9 +20,11 @@ import {
 import {
   GeoPoint,
   GyroOrientationInput,
+  TemporaryLiveLocationShareLink,
   buildARDiscoverySharePayload,
   buildGoogle3DCameraPreset,
   buildGoogle3DWalkingCorridorCoordinates,
+  buildTemporaryLiveLocationShareLink,
   computeARFactGeoAltitudePoint,
   computeGyroCompassAlignment,
   computeLandmarkSightlineBearing,
@@ -42,10 +44,14 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Flashlight,
   Globe,
   Heart,
   Layers,
+  Maximize2,
+  Minimize2,
   Navigation,
+  Radio,
   RotateCcw,
   Share2,
   Sparkles,
@@ -53,6 +59,7 @@ import {
   VolumeX,
   Code2,
   X,
+  ZoomIn,
 } from 'lucide-react';
 
 interface ProjectedFactNode {
@@ -232,6 +239,27 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const map3DRef = useRef<Map3DRef | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [cleanMode, setCleanMode] = useState(false);
+  const [flashlightActive, setFlashlightActive] = useState(false);
+  const [flashlightPointer, setFlashlightPointer] = useState<{ x: number; y: number }>({
+    x: 50,
+    y: 46,
+  });
+  const [magnifierActive, setMagnifierActive] = useState(false);
+  const [magnifierPos, setMagnifierPos] = useState<{ x: number; y: number }>({
+    x: 50,
+    y: 44,
+  });
+  const [magnifierZoom, setMagnifierZoom] = useState<number>(2.5);
+  const magnifierCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const magnifierActiveRef = useRef<boolean>(false);
+  magnifierActiveRef.current = magnifierActive;
+  const magnifierPosRef = useRef<{ x: number; y: number }>(magnifierPos);
+  magnifierPosRef.current = magnifierPos;
+  const magnifierZoomRef = useRef<number>(magnifierZoom);
+  magnifierZoomRef.current = magnifierZoom;
+  const magnifierDraggingRef = useRef<boolean>(false);
+  const updateMagnifierLensRef = useRef<() => void>(() => {});
   const [cameraFeedActive, setCameraFeedActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [audioSpeaking, setAudioSpeaking] = useState(false);
@@ -306,6 +334,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
   const requestRenderRef = useRef<() => void>(() => {});
   const applyFinishModeRef = useRef<(mode: 'REALISTIC' | 'ARCHITECTURAL_CLAY' | 'BLUEPRINT') => void>(() => {});
+  const applyFlashlightModeRef = useRef<(active: boolean) => void>(() => {});
   const captureViewportSnapshotRef = useRef<() => string | null>(() => null);
 
   // Direct AR Overlay Social Share State
@@ -319,6 +348,19 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const [shareStatusMessage, setShareStatusMessage] = useState<string | null>(
     null
   );
+
+  // Temporary Live Location Share Link State
+  const [liveLocationModalOpen, setLiveLocationModalOpen] =
+    useState<boolean>(false);
+  const [liveLocationTtlMinutes, setLiveLocationTtlMinutes] = useState<
+    15 | 30 | 60
+  >(30);
+  const [liveLocationShareLink, setLiveLocationShareLink] =
+    useState<TemporaryLiveLocationShareLink | null>(null);
+  const [liveLocationCopied, setLiveLocationCopied] = useState<boolean>(false);
+  const [liveLocationStatusMessage, setLiveLocationStatusMessage] = useState<
+    string | null
+  >(null);
 
   // 3D Gyroscope Orientation & Historical Sightline Alignment State
   const [gyroOrientation, setGyroOrientation] = useState<GyroOrientationInput>({
@@ -626,6 +668,49 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     setShareStatusMessage('3D AR view snapshot saved to your device!');
   }, [capturedViewDataUrl, selectedLandmark]);
 
+  const handleGenerateLiveLocationLink = useCallback(
+    (overrideTtl?: 15 | 30 | 60) => {
+      const ttl = overrideTtl ?? liveLocationTtlMinutes;
+      if (overrideTtl !== undefined) {
+        setLiveLocationTtlMinutes(overrideTtl);
+      }
+      const coords = walkerPosition || selectedLandmark.tourAnchor;
+      const baseUrl =
+        typeof window !== 'undefined' && window.location?.origin
+          ? `${window.location.origin}${window.location.pathname || '/'}`
+          : 'https://clevetour3d.app/';
+
+      const link = buildTemporaryLiveLocationShareLink({
+        landmarkId: selectedLandmark.id,
+        landmarkTitle: selectedLandmark.shortTitle,
+        walkerPosition: coords,
+        baseUrl,
+        ttlMinutes: ttl,
+      });
+
+      setLiveLocationShareLink(link);
+      setLiveLocationCopied(false);
+      setLiveLocationStatusMessage(null);
+      setLiveLocationModalOpen(true);
+    },
+    [liveLocationTtlMinutes, walkerPosition, selectedLandmark]
+  );
+
+  const handleCopyLiveLocationLink = useCallback(async () => {
+    if (!liveLocationShareLink) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(liveLocationShareLink.url);
+      }
+    } catch {
+      // Fallback when clipboard permissions are restricted
+    }
+    setLiveLocationCopied(true);
+    setLiveLocationStatusMessage(
+      `Temporary live location link copied (expires in ${liveLocationShareLink.ttlMinutes} min)!`
+    );
+  }, [liveLocationShareLink]);
+
   // Audio narration helper
   const toggleNarration = useCallback((landmark: LandmarkBlueprint, fact: ARHistoricalFact | null) => {
     if (!('speechSynthesis' in window)) return;
@@ -702,6 +787,97 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   }, [finishMode]);
 
   useEffect(() => {
+    applyFlashlightModeRef.current(flashlightActive);
+    requestRenderRef.current();
+  }, [flashlightActive]);
+
+  const handleResetARTrackingAndCamera = useCallback(() => {
+    const [lx, ly, lz] = selectedLandmark.scenePosition3D;
+    const defaultPos = arLensActive
+      ? new THREE.Vector3(lx + 13.5, ly + 11.5, lz + 18.5)
+      : new THREE.Vector3(lx + 16.0, ly + 13.5, lz + 21.0);
+    const defaultLookAt = new THREE.Vector3(lx, ly + 5.2, lz);
+
+    cameraTargetRef.current = {
+      pos: defaultPos,
+      lookAt: defaultLookAt,
+      active: true,
+    };
+
+    hasHardwareGyroRef.current = false;
+    setGyroSource('CAMERA_SYNC');
+    const targetBearing = computeLandmarkSightlineBearing(selectedLandmark).targetBearingDeg;
+    setGyroOrientation({
+      alpha: (360 - targetBearing) % 360,
+      beta: 58,
+      gamma: 0,
+      webkitCompassHeading: null,
+    });
+    setFlashlightPointer({ x: 50, y: 46 });
+    setMagnifierPos({ x: 50, y: 44 });
+
+    requestRenderRef.current();
+    setGoogle3DOrbiting(false);
+
+    if (map3DRef.current?.map3d) {
+      try {
+        map3DRef.current.flyCameraTo({
+          endCamera: {
+            center: google3DCameraPose.center,
+            range: google3DCameraPose.range,
+            tilt: google3DCameraPose.tilt,
+            heading: google3DCameraPose.heading,
+            roll: 0,
+          },
+          durationMillis: 1200,
+        });
+      } catch {
+        // Ignore if Map3D element is not active
+      }
+    }
+  }, [selectedLandmark, arLensActive, google3DCameraPose]);
+
+  const handleToggleFlashlight = useCallback(() => {
+    setFlashlightActive((prev) => {
+      const next = !prev;
+      const stream = videoRef.current?.srcObject as MediaStream | null;
+      const track = stream?.getVideoTracks?.()[0];
+      if (track && typeof track.applyConstraints === 'function') {
+        try {
+          (track.applyConstraints as (constraints: unknown) => Promise<void>)({
+            advanced: [{ torch: next }],
+          }).catch(() => {});
+        } catch {
+          // Hardware torch unsupported on this device; simulated low-light enhancement stays active
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!magnifierActive) return;
+    updateMagnifierLensRef.current();
+    if (!cameraFeedActive) return;
+    let raf = 0;
+    const tick = () => {
+      updateMagnifierLensRef.current();
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    magnifierActive,
+    magnifierPos,
+    magnifierZoom,
+    cameraFeedActive,
+    selectedLandmark,
+    finishMode,
+    flashlightActive,
+    modelVisibility,
+  ]);
+
+  useEffect(() => {
     applyModelVisibilityRef.current(modelVisibility);
     requestRenderRef.current();
   }, [modelVisibility]);
@@ -728,7 +904,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     [landmarks]
   );
 
-  // Keyboard shortcut 'h' to collapse/expand bottom dock
+  // Keyboard shortcuts: 'h' toggles bottom dock, 'c' toggles clean mode, 'Escape' exits clean mode
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (
@@ -737,8 +913,13 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       ) {
         return;
       }
-      if (e.key.toLowerCase() === 'h') {
+      const lower = e.key.toLowerCase();
+      if (lower === 'h') {
         setDockCollapsed((prev) => !prev);
+      } else if (lower === 'c') {
+        setCleanMode((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setCleanMode(false);
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -818,6 +999,20 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.9);
     rimLight.position.set(-32, 24, -30);
     scene.add(rimLight);
+
+    // Evening Tour Flashlight SpotLight for Low-Light 3D Enhancement
+    const flashlightSpot = new THREE.SpotLight(0xfff1cc, 0, 145, Math.PI / 4.2, 0.55, 1.0);
+    flashlightSpot.position.copy(camera.position);
+    flashlightSpot.target.position.copy(controls.target);
+    scene.add(flashlightSpot);
+    scene.add(flashlightSpot.target);
+
+    applyFlashlightModeRef.current = (active: boolean) => {
+      flashlightSpot.intensity = active ? 95 : 0;
+      hemiLight.intensity = active ? 1.45 : 0.85;
+      rimLight.intensity = active ? 1.35 : 0.9;
+      renderer.toneMappingExposure = active ? 1.45 : 1.12;
+    };
 
     // Textures & Shared PBR Materials
     const bumpTex = createProceduralBumpTexture(renderer);
@@ -1558,8 +1753,12 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           scene.background = skyColor;
         }
 
+        flashlightSpot.position.copy(camera.position);
+        flashlightSpot.target.position.copy(controls.target);
+
         renderer.render(scene, camera);
         updateProjectedFactOverlay();
+        updateMagnifierLensRef.current();
 
         const done = () => {
           renderBusy = false;
@@ -1571,6 +1770,61 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     }
 
     requestRenderRef.current = requestRender;
+    updateMagnifierLensRef.current = () => {
+      if (!magnifierActiveRef.current) return;
+      const lensCanvas = magnifierCanvasRef.current;
+      if (!lensCanvas) return;
+      const ctx = lensCanvas.getContext('2d');
+      if (!ctx) return;
+
+      const srcCanvas = renderer.domElement;
+      const srcW = srcCanvas.width;
+      const srcH = srcCanvas.height;
+      if (!srcW || !srcH) return;
+
+      try {
+        renderer.render(scene, camera);
+      } catch {
+        return;
+      }
+
+      const dstSize = lensCanvas.width;
+      const zoom = magnifierZoomRef.current;
+      const px = magnifierPosRef.current.x / 100;
+      const py = magnifierPosRef.current.y / 100;
+
+      const cropSize = Math.max(40, Math.min(srcW, srcH) / zoom);
+      const sx = Math.max(0, Math.min(srcW - cropSize, px * srcW - cropSize / 2));
+      const sy = Math.max(0, Math.min(srcH - cropSize, py * srcH - cropSize / 2));
+
+      ctx.clearRect(0, 0, dstSize, dstSize);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#0c1526';
+      ctx.fillRect(0, 0, dstSize, dstSize);
+
+      const videoEl = videoRef.current;
+      if (
+        videoEl &&
+        videoEl.readyState >= 2 &&
+        videoEl.videoWidth > 0 &&
+        videoEl.videoHeight > 0
+      ) {
+        const vCropW = (cropSize / srcW) * videoEl.videoWidth;
+        const vCropH = (cropSize / srcH) * videoEl.videoHeight;
+        const vSx = Math.max(
+          0,
+          Math.min(videoEl.videoWidth - vCropW, px * videoEl.videoWidth - vCropW / 2)
+        );
+        const vSy = Math.max(
+          0,
+          Math.min(videoEl.videoHeight - vCropH, py * videoEl.videoHeight - vCropH / 2)
+        );
+        ctx.drawImage(videoEl, vSx, vSy, vCropW, vCropH, 0, 0, dstSize, dstSize);
+      }
+
+      ctx.drawImage(srcCanvas, sx, sy, cropSize, cropSize, 0, 0, dstSize, dstSize);
+    };
     captureViewportSnapshotRef.current = () => {
       try {
         renderer.render(scene, camera);
@@ -1718,24 +1972,179 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       <div
         className="relative w-full h-[520px] sm:h-[560px] lg:h-[640px] bg-[#0c1526] rounded-2xl overflow-hidden border border-slate-800 select-none"
         data-testid="cleveland-3d-viewport"
+        onPointerMove={(e) => {
+          if (!flashlightActive) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const px = Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100));
+            const py = Math.max(8, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100));
+            setFlashlightPointer({ x: px, y: py });
+          }
+        }}
       >
         {/* Optional Live WebRTC Camera Backdrop for ViroReact / WebXR AR Passthrough */}
         <video
           ref={videoRef}
           playsInline
           muted
-          className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-200 ${
+          className={`absolute inset-0 w-full h-full object-cover pointer-events-none transition-all duration-200 ${
             cameraFeedActive ? 'opacity-85' : 'opacity-0'
-          }`}
+          } ${flashlightActive ? 'brightness-125 contrast-110' : ''}`}
         />
 
         {/* Isolated Three.js Architectural 3D & ViroReact AR Canvas Container */}
         <div
           ref={canvasMountRef}
-          className={`w-full h-full cursor-grab active:cursor-grabbing ${
+          className={`w-full h-full cursor-grab active:cursor-grabbing transition-[filter] duration-200 ${
             viewportEngine === 'GOOGLE_EARTH_3D' ? 'opacity-35 pointer-events-none' : ''
-          }`}
+          } ${flashlightActive ? 'brightness-115 contrast-105' : ''}`}
         />
+
+        {/* Simulated Low-Light Flashlight Visibility Enhancement Layer */}
+        {flashlightActive && (
+          <div
+            data-testid="ar-flashlight-layer"
+            aria-hidden="true"
+            className="absolute inset-0 z-[7] pointer-events-none transition-opacity duration-200"
+            style={{
+              background: `radial-gradient(circle 290px at ${flashlightPointer.x}% ${flashlightPointer.y}%, rgba(255, 249, 224, 0.24) 0%, rgba(251, 191, 36, 0.12) 38%, rgba(15, 23, 42, 0.14) 72%, rgba(7, 11, 22, 0.34) 100%)`,
+              boxShadow: 'inset 0 0 80px rgba(251, 191, 36, 0.14)',
+            }}
+          >
+            <div
+              className="absolute w-36 h-36 -translate-x-1/2 -translate-y-1/2 rounded-full border border-amber-200/35 shadow-[0_0_45px_rgba(253,224,71,0.22)]"
+              style={{
+                left: `${flashlightPointer.x}%`,
+                top: `${flashlightPointer.y}%`,
+              }}
+            />
+          </div>
+        )}
+
+        {/* Movable Circular Architectural AR Magnifier Lens */}
+        {magnifierActive && (
+          <div
+            role="region"
+            aria-label={`Movable ${magnifierZoom.toFixed(1)}x architectural magnifier lens for ${selectedLandmark.shortTitle}`}
+            data-testid="ar-magnifier-lens"
+            tabIndex={0}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              magnifierDraggingRef.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!magnifierDraggingRef.current) return;
+              const viewportEl = e.currentTarget.parentElement;
+              if (!viewportEl) return;
+              const rect = viewportEl.getBoundingClientRect();
+              if (rect.width > 0 && rect.height > 0) {
+                const nx = Math.max(
+                  10,
+                  Math.min(90, ((e.clientX - rect.left) / rect.width) * 100)
+                );
+                const ny = Math.max(
+                  12,
+                  Math.min(86, ((e.clientY - rect.top) / rect.height) * 100)
+                );
+                setMagnifierPos({ x: nx, y: ny });
+                if (flashlightActive) {
+                  setFlashlightPointer({ x: nx, y: ny });
+                }
+              }
+            }}
+            onPointerUp={(e) => {
+              if (magnifierDraggingRef.current) {
+                magnifierDraggingRef.current = false;
+                try {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                } catch {
+                  // Ignore if not captured
+                }
+              }
+            }}
+            onPointerCancel={() => {
+              magnifierDraggingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              const step = 3;
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setMagnifierPos((p) => ({ ...p, x: Math.max(10, p.x - step) }));
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setMagnifierPos((p) => ({ ...p, x: Math.min(90, p.x + step) }));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMagnifierPos((p) => ({ ...p, y: Math.max(12, p.y - step) }));
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMagnifierPos((p) => ({ ...p, y: Math.min(86, p.y + step) }));
+              }
+            }}
+            style={{
+              left: `${magnifierPos.x}%`,
+              top: `${magnifierPos.y}%`,
+            }}
+            className="absolute z-[18] -translate-x-1/2 -translate-y-1/2 w-44 h-44 rounded-full border-2 border-sky-400/90 shadow-[0_14px_38px_rgba(0,0,0,0.72),0_0_0_2px_rgba(15,23,42,0.85)] bg-slate-950 overflow-hidden cursor-grab active:cursor-grabbing pointer-events-auto touch-none focus:outline-none focus:ring-2 focus:ring-amber-400"
+          >
+            <canvas
+              ref={magnifierCanvasRef}
+              width={264}
+              height={264}
+              data-testid="ar-magnifier-canvas"
+              className={`w-full h-full object-cover pointer-events-none ${
+                flashlightActive ? 'brightness-120 contrast-110' : ''
+              }`}
+            />
+
+            {/* Precision Optical Crosshair Overlay */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none flex items-center justify-center"
+            >
+              <div className="w-7 h-7 rounded-full border border-sky-300/60 flex items-center justify-center">
+                <div className="w-1 h-1 rounded-full bg-amber-400" />
+              </div>
+              <div className="absolute inset-x-0 top-1/2 h-px bg-sky-300/20" />
+              <div className="absolute inset-y-0 left-1/2 w-px bg-sky-300/20" />
+            </div>
+
+            {/* Top Zoom Cycle Pill */}
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMagnifierZoom((z) => (z === 2.5 ? 3.5 : z === 3.5 ? 2.0 : 2.5));
+              }}
+              data-testid="ar-magnifier-zoom-cycle-btn"
+              title="Cycle magnification level (2.0x / 2.5x / 3.5x)"
+              className="absolute top-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-slate-950/85 border border-sky-400/50 text-[10px] font-mono font-semibold text-sky-300 hover:text-white cursor-pointer"
+            >
+              {magnifierZoom.toFixed(1)}x LOUPE
+            </button>
+
+            {/* Bottom Architectural Detail Stamp */}
+            <div className="absolute bottom-2 inset-x-4 px-2 py-0.5 rounded-full bg-slate-950/85 border border-slate-700/90 text-[9px] font-mono text-amber-300 text-center truncate pointer-events-none">
+              {selectedFact?.architecturalSpec || selectedLandmark.architecturalStyle}
+            </div>
+          </div>
+        )}
+
+        {/* Minimal Exit Clean Mode Button (Only shown when UI is hidden in Clean Mode) */}
+        {cleanMode && (
+          <button
+            type="button"
+            onClick={() => setCleanMode(false)}
+            data-testid="exit-clean-mode-btn"
+            aria-label="Exit Clean Mode and restore AR controls"
+            className="absolute top-3 right-3 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-xs font-medium text-slate-100 backdrop-blur-sm shadow-lg cursor-pointer transition-colors"
+          >
+            <Minimize2 className="w-3.5 h-3.5 text-amber-400" />
+            <span>Exit Clean Mode (C)</span>
+          </button>
+        )}
 
         {/* Actual Google Maps 3D / Google Earth Photorealistic 3D Tiles Layer (<gmp-map-3d>) */}
         {viewportEngine === 'GOOGLE_EARTH_3D' &&
@@ -1744,7 +2153,9 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           !google3DFailed &&
           !offlineMode && (
             <div
-              className="absolute inset-0 z-[5] w-full h-full"
+              className={`absolute inset-0 z-[5] w-full h-full transition-[filter] duration-200 ${
+                flashlightActive ? 'brightness-120 contrast-105' : ''
+              }`}
               data-testid="google-earth-3d-viewport-layer"
             >
               <Map3DErrorBoundary
@@ -1846,6 +2257,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           )}
 
         {/* Top-Left Minimal Spec Header */}
+        {!cleanMode && (
         <div className="absolute top-3 left-3 right-3 md:right-auto md:top-4 md:left-4 z-10 pointer-events-auto md:max-w-md bg-[#0f172ae6] border border-slate-700/80 rounded-xl px-3.5 py-2.5 md:px-4 md:py-3 shadow-lg">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-mono text-amber-400 truncate">
@@ -1948,8 +2360,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </button>
           </div>
         </div>
+        )}
 
         {/* Top-Right 3D Engine Switcher (Google Earth 3D Tiles vs Architectural 3D AR), Audio & ViroReact Controls (Desktop md+) */}
+        {!cleanMode && (
         <div className="hidden md:flex absolute top-4 right-4 z-10 items-center gap-2 pointer-events-auto">
           <div
             className="flex items-center bg-[#0f172ae6] p-1 rounded-xl border border-slate-700 shadow-lg"
@@ -2006,8 +2420,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             <span>ViroReact AR Code</span>
           </button>
         </div>
+        )}
 
         {/* Model Visibility Controls Drawer (Top-Left beneath Spec Header) */}
+        {!cleanMode && (
         <div className="hidden md:block absolute top-[148px] left-4 z-20 pointer-events-auto">
           <button
             type="button"
@@ -2117,8 +2533,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* Transparent 3D Compass Needle (Top-Right Corner) Guiding to Next Walking Path Landmark */}
+        {!cleanMode && (
         <div
           role="region"
           aria-label={`Next Landmark Transparent 3D Compass toward ${nextLandmarkCompass.nextLandmark.shortTitle}`}
@@ -2207,9 +2625,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* Projected 3D Spatial AR Fact Overlays (Semantic DOM Nodes with Direct Share Action) */}
-        {arLensActive && (
+        {!cleanMode && arLensActive && (
           <div className="absolute inset-0 pointer-events-none z-10">
             {/* Subtle ViroReact & Google Maps 3D Spatial Calibration Reticle + Direct Share AR View Button */}
             <div className="hidden md:flex items-center gap-2 absolute bottom-28 right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto">
@@ -2300,7 +2719,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         )}
 
         {/* Selected AR Historical Fact Detail Card (Desktop Floating Overlay md+) */}
-        {selectedFact && (
+        {!cleanMode && selectedFact && (
           <div
             className="hidden md:block absolute bottom-28 right-4 z-20 w-[330px] max-w-[90vw] bg-[#0f172af5] border border-amber-500/50 rounded-2xl p-4 shadow-2xl pointer-events-auto"
             role="dialog"
@@ -2552,13 +2971,174 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </div>
         )}
 
-        {cameraError && (
+        {/* Temporary Live Location Share Link Modal */}
+        {liveLocationModalOpen && liveLocationShareLink && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Share Temporary Live Location Link"
+            data-testid="ar-live-location-share-modal"
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 pointer-events-auto"
+          >
+            <div className="w-full max-w-xl bg-[#0f172a] border border-emerald-500/60 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
+                <div>
+                  <div className="text-[11px] font-mono text-emerald-400 flex items-center gap-1.5">
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>
+                      Temporary Live Location Share · Token {liveLocationShareLink.token}
+                    </span>
+                  </div>
+                  <h3 className="text-base font-bold text-white mt-0.5">
+                    Share Live Walker Coordinates at {liveLocationShareLink.landmarkTitle}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Recipients opening this temporary link jump straight to this landmark and your live trail coordinates.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveLocationModalOpen(false)}
+                  data-testid="close-live-location-modal-btn"
+                  aria-label="Close live location share modal"
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Encoded Landmark ID, Walker Coordinates & Expiration Metadata */}
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.35fr_1fr] gap-2">
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                  <div className="text-[10px] font-mono text-slate-400">
+                    Landmark ID
+                  </div>
+                  <div
+                    data-testid="live-location-landmark-id"
+                    className="text-xs font-mono font-bold text-amber-300 break-all mt-0.5"
+                  >
+                    {liveLocationShareLink.landmarkId}
+                  </div>
+                </div>
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                  <div className="text-[10px] font-mono text-slate-400">
+                    Walker Coordinates
+                  </div>
+                  <div
+                    data-testid="live-location-coordinates"
+                    className="text-xs font-mono font-bold text-sky-300 whitespace-nowrap mt-0.5"
+                  >
+                    {liveLocationShareLink.coordinatesLabel}
+                  </div>
+                </div>
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                  <div className="text-[10px] font-mono text-slate-400">
+                    Expires At
+                  </div>
+                  <div
+                    data-testid="live-location-expiry"
+                    className="text-xs font-mono font-bold text-emerald-300 whitespace-nowrap mt-0.5"
+                  >
+                    {new Date(liveLocationShareLink.expiresAtMs).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}{' '}
+                    ({liveLocationShareLink.ttlMinutes}m)
+                  </div>
+                </div>
+              </div>
+
+              {/* Expiration Window Selector */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-slate-400">
+                  Temporary Link Lifetime:
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {([15, 30, 60] as const).map((ttl) => (
+                    <button
+                      key={ttl}
+                      type="button"
+                      onClick={() => handleGenerateLiveLocationLink(ttl)}
+                      data-testid={`live-location-ttl-${ttl}-btn`}
+                      aria-pressed={liveLocationTtlMinutes === ttl}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer ${
+                        liveLocationTtlMinutes === ttl
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      {ttl} min
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Generated Temporary Share URL */}
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                <div className="text-[10px] font-mono text-slate-400">
+                  Temporary Share URL (Landmark + Coordinates)
+                </div>
+                <div
+                  data-testid="live-location-share-url"
+                  className="text-xs font-mono text-emerald-300 break-all select-all"
+                >
+                  {liveLocationShareLink.url}
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCopyLiveLocationLink}
+                  data-testid="live-location-copy-btn"
+                  className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {liveLocationCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Link Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Temporary Link</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleGenerateLiveLocationLink()}
+                  data-testid="live-location-regenerate-btn"
+                  className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-medium text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>New Link</span>
+                </button>
+              </div>
+
+              {liveLocationStatusMessage && (
+                <div
+                  role="status"
+                  data-testid="live-location-status-banner"
+                  className="text-xs font-mono text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded-xl px-3 py-2"
+                >
+                  {liveLocationStatusMessage}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!cleanMode && cameraError && (
           <div className="absolute top-20 left-4 z-20 max-w-xs bg-[#0f172af0] border border-amber-500/40 text-amber-200 px-3 py-2 rounded-lg text-xs">
             {cameraError}
           </div>
         )}
 
         {/* 3D Gyroscope Compass Needle & Historical Sightline Alignment Overlay */}
+        {!cleanMode && (
         <div
           role="region"
           aria-label="3D Gyroscope Compass Needle and Historical Sightline Overlay"
@@ -2764,8 +3344,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </button>
           </div>
         </div>
+        )}
 
       {/* Unified Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
+      {!cleanMode && (
       <div
         className="absolute bottom-3 left-3 right-3 mx-auto z-20 max-w-[920px] pointer-events-auto transition-transform duration-200"
         style={{
@@ -2875,6 +3457,58 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
               <button
                 type="button"
+                onClick={handleToggleFlashlight}
+                aria-pressed={flashlightActive}
+                data-testid="ar-lens-flashlight-btn"
+                title={
+                  flashlightActive
+                    ? 'Disable low-light AR visibility enhancement'
+                    : 'Enable low-light Flashlight enhancement for evening tours'
+                }
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  flashlightActive
+                    ? 'bg-amber-400 text-slate-950 border-amber-300 font-semibold shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+              >
+                <Flashlight className="w-3.5 h-3.5" />
+                <span>{flashlightActive ? 'Flashlight: ON' : 'Flashlight'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMagnifierActive((prev) => !prev)}
+                aria-pressed={magnifierActive}
+                data-testid="ar-lens-magnifier-btn"
+                title={
+                  magnifierActive
+                    ? 'Disable movable circular architectural magnifier lens'
+                    : 'Enable movable circular Magnifier lens to zoom in on architectural details'
+                }
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  magnifierActive
+                    ? 'bg-sky-400 text-slate-950 border-sky-300 font-semibold shadow-[0_0_12px_rgba(56,189,248,0.35)]'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+                <span>{magnifierActive ? 'Magnifier: ON' : 'Magnifier'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCleanMode(true)}
+                aria-pressed={cleanMode}
+                data-testid="ar-lens-clean-mode-btn"
+                title="Hide all UI overlays for an unobstructed AR/3D view (C)"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border bg-slate-800 text-slate-300 border-slate-700 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Clean Mode</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => handleOpenDirectARShare(selectedFact)}
                 data-testid="share-ar-view-btn"
                 aria-label={`Share AR View for ${selectedLandmark.shortTitle}`}
@@ -2882,6 +3516,30 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               >
                 <Share2 className="w-3.5 h-3.5" />
                 <span>Share AR View</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleGenerateLiveLocationLink()}
+                data-testid="ar-lens-share-live-location-btn"
+                aria-label={`Share Live Location for ${selectedLandmark.shortTitle}`}
+                title="Generate temporary link with current landmark ID and walker coordinates"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>Share Live Location</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResetARTrackingAndCamera}
+                data-testid="ar-lens-reset-btn"
+                aria-label={`Recalibrate AR tracking and reset camera to ${selectedLandmark.shortTitle} default view`}
+                title="Recalibrate AR tracking & reset camera to landmark default view"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border bg-slate-800 text-slate-200 border-slate-700 hover:border-amber-500/60 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-400" />
+                <span>Reset</span>
               </button>
             </div>
 
@@ -2967,32 +3625,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
-                  const [lx, ly, lz] = selectedLandmark.scenePosition3D;
-                  cameraTargetRef.current = {
-                    pos: new THREE.Vector3(lx + 12.5, ly + 11.5, lz + 15.5),
-                    lookAt: new THREE.Vector3(lx, ly + 6.5, lz),
-                    active: true,
-                  };
-                  requestRenderRef.current();
-                  setGoogle3DOrbiting(false);
-                  if (map3DRef.current?.map3d) {
-                    try {
-                      map3DRef.current.flyCameraTo({
-                        endCamera: {
-                          center: google3DCameraPose.center,
-                          range: google3DCameraPose.range,
-                          tilt: google3DCameraPose.tilt,
-                          heading: google3DCameraPose.heading,
-                          roll: 0,
-                        },
-                        durationMillis: 1200,
-                      });
-                    } catch {
-                      // Ignore
-                    }
-                  }
-                }}
+                onClick={handleResetARTrackingAndCamera}
                 aria-label="Reset 3D camera view"
                 className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
               >
@@ -3002,10 +3635,11 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </div>
         </div>
       </div>
+      )}
       </div>
 
       {/* Selected AR Historical Fact Detail Card (Stacked cleanly below 3D canvas on Mobile < md) */}
-      {selectedFact && (
+      {!cleanMode && selectedFact && (
         <div
           className="md:hidden bg-[#0f172af5] border border-amber-500/50 rounded-2xl p-4 shadow-xl"
           role="region"

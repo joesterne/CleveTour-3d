@@ -26,7 +26,13 @@
   - Toggle projected 3D historical fact nodes anchored in screen space, filterable by **Historical Era slider (`1890–2026`)** and **Fact Category** (`Architecture`, `Engineering`, `Civic History`, `Cultural Milestone`).
   - **AR Camera Feed**: Live `getUserMedia` WebRTC camera passthrough behind the 3D AR scene.
   - **Favorite (`Heart`) Toggle**: Toggle the active landmark in the global favorites list (`localStorage`-persisted and synced across all cards, headers, and the Passport).
+  - **Flashlight Toggle**: Activates an evening-tour low-light enhancement layer combining a Three.js camera-aimed `SpotLight`, canvas/video brightness & exposure boost, a pointer-tracked spotlight vignette overlay, and progressive hardware camera torch constraints where supported.
+  - **Magnifier Lens**: Enables a draggable, arrow-key-movable circular `2.0x / 2.5x / 3.5x` optical loupe over the AR scene that samples zoomed-in 3D geometry and live camera pixels alongside the active architectural spec.
+  - **Clean Mode**: Hides all HUD overlays, drawers, compasses, and docks for an unobstructed 3D/AR view (with a compact corner exit button).
   - **Share AR View**: Captures the live 3D canvas (compositing the live camera feed when active) and opens an instant share modal pre-filled with landmark metadata, sightline heading, GPS coordinates, social share links, clipboard copy, PNG snapshot download, and a jump-to-Postcard Studio button.
+  - **Share Live Location**: Generates a temporary, expiring share link (`?liveLocation=1&landmark=<id>&lat=...&lng=...&expiresAt=...&token=...`) with selectable `15 min`, `30 min`, or `60 min` lifetimes, clipboard copy, and token regeneration. Recipients opening a valid link jump straight to that landmark and live trail position (expired links display a clear expiration notice).
+  - **Reset**: Recalibrates gyroscope AR sightline tracking and resets both the Three.js and Google Maps 3D cameras back to the selected landmark's default view coordinates.
+- **Keyboard Shortcuts**: Press **`H`** to collapse/expand the bottom control dock, **`C`** to toggle Clean Mode, and **`Escape`** to exit Clean Mode.
 - **Transparent 3D Next-Landmark Compass & Gyroscope Overlay**: Top-right 3D compass needle and lower-left gimbal driven by the `DeviceOrientationEvent` API (with manual yaw calibration slider) to guide walkers toward the next stop along the route.
 
 ### 2. Live Google Maps Pedestrian Guide & Offline Vector Map (`ClevelandWalkingMap`)
@@ -36,6 +42,7 @@
 
 ### 3. Pedestrian Telemetry, Geofencing & Haptics (`App.tsx` + `tourLogic.ts`)
 - **Interactive Walk Simulator & Live GPS Sync**: Scrub continuously along the 6-stop corridor (`interpolateTrailPosition`) or sync real browser geolocation (`navigator.geolocation`).
+- **Incoming Live Location Links**: Parses incoming `?liveLocation=1` query parameters (`parseTemporaryLiveLocationShareParams`) on load to automatically focus the shared landmark, place the walker at the shared coordinates, and show a dismissible active or expired link banner.
 - **180m Geofence Push Notifications**: Triggers arrival alerts as the walker approaches each landmark (`evaluateProximityGeofences`), logging discoveries in the Geofence Push Notification Log.
 - **Web Vibration API Tactile Haptics**: Fires distinct vibration patterns for landmark arrival, badge unlocks, and proximity alerts, accompanied by a live telemetry indicator strip.
 
@@ -103,10 +110,10 @@
     ├── data
     │   └── clevelandLandmarks.ts       # 6 landmarks, 13 AR nodes, offline packs, badges, quizzes
     ├── utils
-    │   ├── tourLogic.ts                # Geodesic math, geofencing, badges, weather, compass, quizzes
+    │   ├── tourLogic.ts                # Geodesic math, geofences, badges, weather, compass, quizzes, live-location URLs
     │   └── tourLogic.test.ts           # Unit test suite (Node test runner via tsx)
     └── components
-        ├── Cleveland3DViewport.tsx     # Three.js + Google Map3D viewport, .ar-lens-controls, AR share modal
+        ├── Cleveland3DViewport.tsx     # Three.js + Google Map3D viewport, .ar-lens-controls, AR & live-location modals
         ├── ClevelandWalkingMap.tsx     # Google Maps 2D/3D, Places, Routes, 360° Vista, Offline Vector Map
         ├── ClevelandClimateChart.tsx   # D3 historical climate & best-time-to-visit visualization
         ├── ClevelandWeatherWidget.tsx  # Live Open-Meteo Cleveland weather & walking advisory
@@ -166,7 +173,7 @@ See `.env.example` for all supported variables:
 | `npm run preview` | Previews the production `dist/` build locally |
 | `npm run lint` | Runs strict TypeScript type-checking (`tsc --noEmit`) |
 | `npm run clean` | Removes `dist/` and temporary build artifacts |
-| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 25-test unit suite covering geospatial math, geofences, badges, weather parsing, 3D compass alignment, and quizzes |
+| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 26-test unit suite covering geospatial math, geofences, badges, weather parsing, 3D compass alignment, quizzes, and live-location share links |
 
 ---
 

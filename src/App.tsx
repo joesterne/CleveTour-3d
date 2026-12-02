@@ -14,6 +14,7 @@ import {
   HapticFeedbackPulse,
   LandmarkNarrationPayload,
   LandmarkQuizAttemptResult,
+  ParsedLiveLocationShareParams,
   ProximityNotification,
   ResolvedSpeechWord,
   SpeechBoundarySnapshot,
@@ -27,6 +28,7 @@ import {
   evaluatePassportBadges,
   evaluateProximityGeofences,
   interpolateTrailPosition,
+  parseTemporaryLiveLocationShareParams,
   triggerDeviceHapticFeedback,
 } from './utils/tourLogic';
 import { APIProvider } from '@vis.gl/react-google-maps';
@@ -114,13 +116,27 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
   }, []);
 
+  // Check if user opened a temporary shared live-location URL
+  const [incomingLiveLocation, setIncomingLiveLocation] =
+    useState<ParsedLiveLocationShareParams | null>(() => {
+      if (typeof window === 'undefined') return null;
+      return parseTemporaryLiveLocationShareParams(
+        window.location.search,
+        CLEVELAND_LANDMARKS
+      );
+    });
+
   // Navigation & Primary View State
   const [activeSection, setActiveSection] = useState<ActiveSection>('TOUR_3D');
-  const [selectedLandmark, setSelectedLandmark] = useState<LandmarkBlueprint>(
-    CLEVELAND_LANDMARKS[0]
+  const [selectedLandmark, setSelectedLandmark] = useState<LandmarkBlueprint>(() =>
+    incomingLiveLocation && !incomingLiveLocation.isExpired
+      ? incomingLiveLocation.landmark
+      : CLEVELAND_LANDMARKS[0]
   );
-  const [selectedFact, setSelectedFact] = useState<ARHistoricalFact | null>(
-    CLEVELAND_LANDMARKS[0].arFacts[0]
+  const [selectedFact, setSelectedFact] = useState<ARHistoricalFact | null>(() =>
+    incomingLiveLocation && !incomingLiveLocation.isExpired
+      ? incomingLiveLocation.landmark.arFacts[0] || null
+      : CLEVELAND_LANDMARKS[0].arFacts[0]
   );
   const [arLensActive, setArLensActive] = useState(true);
   const [eraMaxYear, setEraMaxYear] = useState<number>(2026);
@@ -249,9 +265,15 @@ export default function App() {
   }, [quizResultsByLandmarkId]);
 
   // Foot-Traffic Walking Position & Geofence Push Notification State
-  const [trailProgress, setTrailProgress] = useState<number>(0);
-  const [walkerPosition, setWalkerPosition] = useState<GeoPoint>(
-    CLEVELAND_LANDMARKS[0].tourAnchor
+  const [trailProgress, setTrailProgress] = useState<number>(() =>
+    incomingLiveLocation && !incomingLiveLocation.isExpired
+      ? Math.max(0, incomingLiveLocation.landmark.walkingOrder - 1)
+      : 0
+  );
+  const [walkerPosition, setWalkerPosition] = useState<GeoPoint>(() =>
+    incomingLiveLocation && !incomingLiveLocation.isExpired
+      ? incomingLiveLocation.walkerPosition
+      : CLEVELAND_LANDMARKS[0].tourAnchor
   );
   const [notifiedLandmarkIds, setNotifiedLandmarkIds] = useState<string[]>([
     'terminal-tower',
@@ -892,6 +914,77 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Incoming Temporary Live Location Share Banner */}
+      {incomingLiveLocation && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid={
+            incomingLiveLocation.isExpired
+              ? 'incoming-live-location-expired-banner'
+              : 'incoming-live-location-banner'
+          }
+          className="mx-auto max-w-7xl w-full px-4 sm:px-6 pt-4"
+        >
+          <div
+            className={`rounded-2xl p-4 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 border ${
+              incomingLiveLocation.isExpired
+                ? 'bg-slate-900 border-rose-500/60'
+                : 'bg-slate-900 border-emerald-500/60'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`p-2.5 rounded-xl shrink-0 ${
+                  incomingLiveLocation.isExpired
+                    ? 'bg-rose-500/20 text-rose-400'
+                    : 'bg-emerald-500/20 text-emerald-400'
+                }`}
+              >
+                <MapPin className="w-5 h-5" />
+              </div>
+              <div>
+                <div
+                  className={`text-xs font-mono ${
+                    incomingLiveLocation.isExpired
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
+                  }`}
+                >
+                  {incomingLiveLocation.isExpired
+                    ? `Shared Live Location Link Expired · Token ${incomingLiveLocation.token}`
+                    : `Live Location Shared · Landmark ${incomingLiveLocation.landmark.id} · Token ${incomingLiveLocation.token}`}
+                </div>
+                <div className="text-sm font-bold text-white mt-0.5">
+                  {incomingLiveLocation.isExpired
+                    ? `Temporary link for ${incomingLiveLocation.landmark.shortTitle} has expired`
+                    : `Viewing Shared Walker Position at ${incomingLiveLocation.landmark.shortTitle}`}
+                </div>
+                <p className="text-xs font-mono text-slate-300 mt-0.5">
+                  Coordinates: {incomingLiveLocation.walkerPosition.lat.toFixed(6)},{' '}
+                  {incomingLiveLocation.walkerPosition.lng.toFixed(6)} ·{' '}
+                  {incomingLiveLocation.isExpired
+                    ? 'Expired at '
+                    : 'Valid until '}
+                  {new Date(incomingLiveLocation.expiresAtMs).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIncomingLiveLocation(null)}
+              aria-label="Dismiss shared live location notice"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white self-end sm:self-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Celebratory Passport Badge / Digital Achievement Sticker Unlocked Toast Banner */}
       {newlyUnlockedBadgeBanner && (

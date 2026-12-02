@@ -37,6 +37,8 @@ import {
   getDistrictSoundscapeProfile,
   createDefaultModelVisibility,
   countVisibleLandmarkModels,
+  buildTemporaryLiveLocationShareLink,
+  parseTemporaryLiveLocationShareParams,
 } from './tourLogic';
 import {
   CLEVELAND_LANDMARKS,
@@ -695,6 +697,68 @@ test('createDefaultModelVisibility and countVisibleLandmarkModels track toggles 
   const counts = countVisibleLandmarkModels(CLEVELAND_LANDMARKS, vis);
   assert.equal(counts.visibleCount, 4);
   assert.equal(counts.totalCount, 6);
+});
+
+test('buildTemporaryLiveLocationShareLink and parseTemporaryLiveLocationShareParams encode/decode landmark, coordinates, and expiry', () => {
+  const nowMs = 1_750_000_000_000;
+  const targetLandmark = CLEVELAND_LANDMARKS[4]; // Guardians of Traffic
+  const walkerPosition = { lat: 41.488812, lng: -81.695843 };
+
+  const link = buildTemporaryLiveLocationShareLink({
+    landmarkId: targetLandmark.id,
+    landmarkTitle: targetLandmark.shortTitle,
+    walkerPosition,
+    baseUrl: 'http://localhost:3000/?foo=old#hash',
+    ttlMinutes: 30,
+    nowMs,
+    token: 'tok-abc12',
+  });
+
+  assert.equal(link.landmarkId, 'guardians-of-traffic');
+  assert.equal(link.expiresAtMs, nowMs + 30 * 60 * 1000);
+  assert.equal(link.token, 'tok-abc12');
+  assert.ok(link.url.startsWith('http://localhost:3000/?'));
+
+  const searchPart = '?' + link.url.split('?')[1];
+  const validParsed = parseTemporaryLiveLocationShareParams(
+    searchPart,
+    CLEVELAND_LANDMARKS,
+    nowMs + 5 * 60 * 1000
+  );
+  assert.ok(validParsed);
+  assert.equal(validParsed.landmark.id, 'guardians-of-traffic');
+  assert.equal(validParsed.walkerPosition.lat, 41.488812);
+  assert.equal(validParsed.walkerPosition.lng, -81.695843);
+  assert.equal(validParsed.token, 'tok-abc12');
+  assert.equal(validParsed.isExpired, false);
+
+  const expiredParsed = parseTemporaryLiveLocationShareParams(
+    searchPart,
+    CLEVELAND_LANDMARKS,
+    nowMs + 31 * 60 * 1000
+  );
+  assert.ok(expiredParsed);
+  assert.equal(expiredParsed.isExpired, true);
+
+  // Reject malformed coordinates or unknown landmark IDs
+  assert.equal(
+    parseTemporaryLiveLocationShareParams(
+      '?liveLocation=1&landmark=unknown-id&lat=41.5&lng=-81.7&expiresAt=' +
+        (nowMs + 60000),
+      CLEVELAND_LANDMARKS,
+      nowMs
+    ),
+    null
+  );
+  assert.equal(
+    parseTemporaryLiveLocationShareParams(
+      '?liveLocation=1&landmark=terminal-tower&lat=999&lng=-81.7&expiresAt=' +
+        (nowMs + 60000),
+      CLEVELAND_LANDMARKS,
+      nowMs
+    ),
+    null
+  );
 });
 
 
