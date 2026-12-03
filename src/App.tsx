@@ -31,11 +31,16 @@ import {
   parseTemporaryLiveLocationShareParams,
   triggerDeviceHapticFeedback,
 } from './utils/tourLogic';
-import { APIProvider } from '@vis.gl/react-google-maps';
+import {
+  APILoadingStatus,
+  APIProvider,
+  useApiLoadingStatus,
+} from '@vis.gl/react-google-maps';
 import { Cleveland3DViewport } from './components/Cleveland3DViewport';
 import {
   ClevelandWalkingMap,
   LiveGooglePlaceInfo,
+  RouteLegTelemetry,
 } from './components/ClevelandWalkingMap';
 import { OfflineDistrictManager } from './components/OfflineDistrictManager';
 import {
@@ -48,6 +53,7 @@ import { ClevelandClimateChart } from './components/ClevelandClimateChart';
 import { LandmarkQuizModal } from './components/LandmarkQuizModal';
 import { DistrictAmbientSoundscape } from './components/DistrictAmbientSoundscape';
 import { LandmarkHighlightReel } from './components/LandmarkHighlightReel';
+import { OfflineDistrictSnapshot } from './components/OfflineDistrictSnapshot';
 import {
   Activity,
   Award,
@@ -105,6 +111,37 @@ const INITIAL_SHARED_POSTS: SharedDiscoveryPost[] = [
     heroImage: HERO_SKYLINE_IMAGE,
   },
 ];
+
+const GOOGLE_MAPS_LIBRARIES = ['maps3d', 'marker', 'places', 'routes'];
+
+function resolveGoogleMapsApiKey(): string {
+  const raw =
+    (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
+    (process.env.GOOGLE_MAPS_PLATFORM_KEY as string) ||
+    (process.env.GOOGLE_MAPS_API_KEY as string) ||
+    '';
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (
+    !trimmed ||
+    trimmed === 'undefined' ||
+    trimmed === 'null' ||
+    trimmed.startsWith('YOUR_') ||
+    trimmed.includes('REPLACE_ME')
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+const MapsApiStatusBridge: React.FC<{
+  onStatusChange: (status: APILoadingStatus) => void;
+}> = ({ onStatusChange }) => {
+  const status = useApiLoadingStatus();
+  useEffect(() => {
+    onStatusChange(status);
+  }, [status, onStatusChange]);
+  return null;
+};
 
 export default function App() {
   // Mandatory Tier 1/2 Google Maps Platform Demo Key Quota Banner State
@@ -217,10 +254,20 @@ export default function App() {
   const [livePlacesById, setLivePlacesById] = useState<
     Record<string, LiveGooglePlaceInfo>
   >({});
+  const [fullTrailStats, setFullTrailStats] = useState<{
+    totalDistanceMeters: number;
+    totalDurationMinutes: number;
+    legs: RouteLegTelemetry[];
+  } | null>(null);
 
   const handlePlaceLoaded = useCallback(
     (landmarkId: string, info: LiveGooglePlaceInfo) => {
-      setLivePlacesById((prev) => ({ ...prev, [landmarkId]: info }));
+      setLivePlacesById((prev) => {
+        if (prev[landmarkId]?.placeId && prev[landmarkId]?.placeId === info.placeId) {
+          return prev;
+        }
+        return { ...prev, [landmarkId]: info };
+      });
     },
     []
   );
@@ -788,30 +835,52 @@ export default function App() {
     };
   }, []);
 
-  const [mapsApiLoadError, setMapsApiLoadError] = useState(false);
+  const [mapsApiLoadError, setMapsApiLoadError] = useState(() =>
+    Boolean(
+      typeof window !== 'undefined' &&
+        ((window as unknown as { __gmpScriptErrorDetected?: boolean })
+          .__gmpScriptErrorDetected ||
+          (window as unknown as { __gmpAuthFailureDetected?: boolean })
+            .__gmpAuthFailureDetected)
+    )
+  );
 
-  const googleMapsApiKey =
-    (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
-    (process.env.GOOGLE_MAPS_PLATFORM_KEY as string) ||
-    (process.env.GOOGLE_MAPS_API_KEY as string) ||
-    '';
+  const googleMapsApiKey = resolveGoogleMapsApiKey();
+  const hasConfiguredMapsApiKey = Boolean(googleMapsApiKey);
+  const hasWorkingMapsApi = hasConfiguredMapsApiKey && !mapsApiLoadError;
 
-  const hasWorkingMapsApi = Boolean(googleMapsApiKey) && !mapsApiLoadError;
+  const handleMapsApiError = useCallback(() => {
+    setMapsApiLoadError(true);
+  }, []);
+
+  const handleMapsApiStatusChange = useCallback((status: APILoadingStatus) => {
+    if (
+      status === APILoadingStatus.FAILED ||
+      status === APILoadingStatus.AUTH_FAILURE
+    ) {
+      setMapsApiLoadError(true);
+    } else if (status === APILoadingStatus.LOADED) {
+      const authFailed = Boolean(
+        typeof window !== 'undefined' &&
+          (window as unknown as { __gmpAuthFailureDetected?: boolean })
+            .__gmpAuthFailureDetected
+      );
+      if (!authFailed) {
+        setMapsApiLoadError(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    const handleWindowError = (event: ErrorEvent) => {
-      if (
-        event.message === 'Script error.' &&
-        !event.filename &&
-        event.lineno === 0 &&
-        document.querySelector('script[src*="maps.googleapis.com"]')
-      ) {
-        event.preventDefault();
-        setMapsApiLoadError(true);
-      }
+    const handleGmpError = () => {
+      setMapsApiLoadError(true);
     };
-    window.addEventListener('error', handleWindowError);
-    return () => window.removeEventListener('error', handleWindowError);
+    window.addEventListener('gmp-script-error', handleGmpError);
+    window.addEventListener('gmp-auth-failure', handleGmpError);
+    return () => {
+      window.removeEventListener('gmp-script-error', handleGmpError);
+      window.removeEventListener('gmp-auth-failure', handleGmpError);
+    };
   }, []);
 
   const liveLocationsById = Object.fromEntries(
@@ -1613,7 +1682,9 @@ export default function App() {
               onToggleOfflineMode={() => setOfflineMode((prev) => !prev)}
               livePlacesById={livePlacesById}
               onPlaceLoaded={handlePlaceLoaded}
-              mapsApiFailed={mapsApiLoadError}
+              cachedFullTrailStats={fullTrailStats}
+              onFullTrailLoaded={setFullTrailStats}
+              mapsApiFailed={!hasWorkingMapsApi}
             />
 
             {/* Curated 6-Stop Architectural & AR Historical Fact Directory with Live Google Maps Grounding */}
@@ -1928,8 +1999,31 @@ export default function App() {
               onToggleOfflineMode={() => setOfflineMode((prev) => !prev)}
               livePlacesById={livePlacesById}
               onPlaceLoaded={handlePlaceLoaded}
-              mapsApiFailed={mapsApiLoadError}
+              cachedFullTrailStats={fullTrailStats}
+              onFullTrailLoaded={setFullTrailStats}
+              mapsApiFailed={!hasWorkingMapsApi}
             />
+
+            {offlineMode && (
+              <OfflineDistrictSnapshot
+                selectedLandmark={selectedLandmark}
+                landmarks={CLEVELAND_LANDMARKS}
+                packs={OFFLINE_DISTRICT_PACKS}
+                downloadedPackIds={downloadedPackIds}
+                walkerPosition={walkerPosition}
+                onDownloadPack={(id) =>
+                  setDownloadedPackIds((prev) =>
+                    prev.includes(id) ? prev : [...prev, id]
+                  )
+                }
+                onToggleOfflineMode={() => setOfflineMode((prev) => !prev)}
+                onSelectLandmark={(lm) => {
+                  setSelectedLandmark(lm);
+                  setSelectedFact(lm.arFacts[0] || null);
+                  fireTourHaptic('LANDMARK_ARRIVAL', lm.shortTitle);
+                }}
+              />
+            )}
 
             {/* Step-by-Step Pedestrian Trail & Proximity Push Log */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -2200,15 +2294,16 @@ export default function App() {
     </div>
   );
 
-  if (hasWorkingMapsApi) {
+  if (hasConfiguredMapsApiKey) {
     return (
       <APIProvider
         apiKey={googleMapsApiKey}
-        libraries={['maps3d', 'marker', 'places', 'routes']}
+        libraries={GOOGLE_MAPS_LIBRARIES}
         language="en"
         region="US"
-        onError={() => setMapsApiLoadError(true)}
+        onError={handleMapsApiError}
       >
+        <MapsApiStatusBridge onStatusChange={handleMapsApiStatusChange} />
         {appContent}
       </APIProvider>
     );

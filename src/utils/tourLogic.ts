@@ -2441,6 +2441,573 @@ export function parseTemporaryLiveLocationShareParams(
   };
 }
 
+export interface OfflineDistrictBounds {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
+export interface OfflineTileStreetSegment {
+  id: string;
+  label: string;
+  kind: 'arterial' | 'promenade' | 'bridge';
+  points: GeoPoint[];
+}
+
+export interface OfflineTileWaterFeature {
+  id: string;
+  label: string;
+  kind: 'lake' | 'river';
+  points: GeoPoint[];
+}
+
+export interface OfflineDistrictStoredTile {
+  z: number;
+  x: number;
+  y: number;
+  tileKey: string;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+export interface OfflineDistrictSnapshotStreet {
+  id: string;
+  label: string;
+  kind: 'arterial' | 'promenade' | 'bridge';
+  polylinePoints: string;
+  labelPos: { x: number; y: number };
+}
+
+export interface OfflineDistrictSnapshotWater {
+  id: string;
+  label: string;
+  kind: 'lake' | 'river';
+  svgPoints: string;
+  labelPos: { x: number; y: number };
+}
+
+export interface OfflineDistrictSnapshotPin {
+  landmark: LandmarkBlueprint;
+  x: number;
+  y: number;
+  isSelected: boolean;
+  distanceFromWalkerMeters: number;
+  bearingCardinal: string;
+}
+
+export interface OfflineDistrictSnapshotModel {
+  districtId: string;
+  districtName: string;
+  pack: OfflineDistrictPack;
+  isPackCachedLocally: boolean;
+  bounds: OfflineDistrictBounds;
+  zoomLevel: number;
+  storedTiles: OfflineDistrictStoredTile[];
+  svgWidth: number;
+  svgHeight: number;
+  streets: OfflineDistrictSnapshotStreet[];
+  waterFeatures: OfflineDistrictSnapshotWater[];
+  landmarkPins: OfflineDistrictSnapshotPin[];
+  districtTrailPoints: string;
+  walkerPin: { x: number; y: number; inDistrictViewport: boolean };
+  activeVectorLine: { x1: number; y1: number; x2: number; y2: number } | null;
+  scaleBar: { meters: number; label: string; pixelWidth: number };
+  tileCacheSummary: string;
+}
+
+interface StoredDistrictTileGeometry {
+  bounds: OfflineDistrictBounds;
+  zoomLevel: number;
+  streets: OfflineTileStreetSegment[];
+  waterFeatures: OfflineTileWaterFeature[];
+}
+
+const STORED_DISTRICT_TILE_DATA: Record<string, StoredDistrictTileGeometry> = {
+  'downtown-public-square': {
+    bounds: {
+      minLat: 41.4955,
+      maxLat: 41.5032,
+      minLng: -81.6982,
+      maxLng: -81.6858,
+    },
+    zoomLevel: 16,
+    waterFeatures: [
+      {
+        id: 'cuyahoga-downtown-bend',
+        label: 'Cuyahoga River',
+        kind: 'river',
+        points: [
+          { lat: 41.4962, lng: -81.6981 },
+          { lat: 41.4979, lng: -81.6976 },
+          { lat: 41.4998, lng: -81.6979 },
+        ],
+      },
+    ],
+    streets: [
+      {
+        id: 'euclid-ave',
+        label: 'Euclid Ave',
+        kind: 'arterial',
+        points: [
+          { lat: 41.4991, lng: -81.6942 },
+          { lat: 41.4997, lng: -81.6904 },
+          { lat: 41.5003, lng: -81.6862 },
+        ],
+      },
+      {
+        id: 'superior-ave',
+        label: 'Superior Ave',
+        kind: 'arterial',
+        points: [
+          { lat: 41.4989, lng: -81.6976 },
+          { lat: 41.5002, lng: -81.6938 },
+          { lat: 41.5011, lng: -81.6864 },
+        ],
+      },
+      {
+        id: 'ontario-st',
+        label: 'Ontario St',
+        kind: 'arterial',
+        points: [
+          { lat: 41.4960, lng: -81.6933 },
+          { lat: 41.4992, lng: -81.6935 },
+          { lat: 41.5026, lng: -81.6937 },
+        ],
+      },
+      {
+        id: 'huron-rd',
+        label: 'W Huron Rd',
+        kind: 'promenade',
+        points: [
+          { lat: 41.4979, lng: -81.6966 },
+          { lat: 41.4984, lng: -81.6937 },
+          { lat: 41.4987, lng: -81.6905 },
+        ],
+      },
+      {
+        id: 'e9th-st',
+        label: 'E 9th St',
+        kind: 'arterial',
+        points: [
+          { lat: 41.4961, lng: -81.6876 },
+          { lat: 41.5001, lng: -81.6879 },
+          { lat: 41.5029, lng: -81.6881 },
+        ],
+      },
+    ],
+  },
+  'north-coast-harbor': {
+    bounds: {
+      minLat: 41.5026,
+      maxLat: 41.5122,
+      minLng: -81.7052,
+      maxLng: -81.6898,
+    },
+    zoomLevel: 16,
+    waterFeatures: [
+      {
+        id: 'lake-erie-shoreline',
+        label: 'Lake Erie Shoreline',
+        kind: 'lake',
+        points: [
+          { lat: 41.5062, lng: -81.7052 },
+          { lat: 41.5078, lng: -81.7002 },
+          { lat: 41.5091, lng: -81.6952 },
+          { lat: 41.5106, lng: -81.6898 },
+          { lat: 41.5122, lng: -81.6898 },
+          { lat: 41.5122, lng: -81.7052 },
+        ],
+      },
+      {
+        id: 'cuyahoga-harbor-mouth',
+        label: 'Cuyahoga Mouth',
+        kind: 'river',
+        points: [
+          { lat: 41.5027, lng: -81.7026 },
+          { lat: 41.5046, lng: -81.7020 },
+          { lat: 41.5064, lng: -81.7016 },
+        ],
+      },
+    ],
+    streets: [
+      {
+        id: 'erieside-ave',
+        label: 'Erieside Ave',
+        kind: 'promenade',
+        points: [
+          { lat: 41.5050, lng: -81.7010 },
+          { lat: 41.5068, lng: -81.6980 },
+          { lat: 41.5083, lng: -81.6946 },
+          { lat: 41.5094, lng: -81.6904 },
+        ],
+      },
+      {
+        id: 'n-marginal-rd',
+        label: 'N Marginal Rd',
+        kind: 'arterial',
+        points: [
+          { lat: 41.5046, lng: -81.6994 },
+          { lat: 41.5064, lng: -81.6952 },
+          { lat: 41.5082, lng: -81.6902 },
+        ],
+      },
+      {
+        id: 'e9th-pier',
+        label: 'E 9th Pier Promenade',
+        kind: 'promenade',
+        points: [
+          { lat: 41.5032, lng: -81.6938 },
+          { lat: 41.5066, lng: -81.6946 },
+          { lat: 41.5095, lng: -81.6956 },
+        ],
+      },
+      {
+        id: 'breakwall-walk',
+        label: 'West Pierhead Breakwall',
+        kind: 'bridge',
+        points: [
+          { lat: 41.5044, lng: -81.7024 },
+          { lat: 41.5052, lng: -81.7012 },
+          { lat: 41.5065, lng: -81.7002 },
+        ],
+      },
+    ],
+  },
+  'ohio-city-bridges': {
+    bounds: {
+      minLat: 41.4815,
+      maxLat: 41.4918,
+      minLng: -81.7076,
+      maxLng: -81.6908,
+    },
+    zoomLevel: 16,
+    waterFeatures: [
+      {
+        id: 'cuyahoga-valley-channel',
+        label: 'Cuyahoga River Valley',
+        kind: 'river',
+        points: [
+          { lat: 41.4916, lng: -81.6986 },
+          { lat: 41.4886, lng: -81.6954 },
+          { lat: 41.4854, lng: -81.6938 },
+          { lat: 41.4818, lng: -81.6931 },
+        ],
+      },
+    ],
+    streets: [
+      {
+        id: 'hope-memorial-bridge',
+        label: 'Hope Memorial Bridge',
+        kind: 'bridge',
+        points: [
+          { lat: 41.4892, lng: -81.6915 },
+          { lat: 41.4888, lng: -81.6958 },
+          { lat: 41.4879, lng: -81.7008 },
+          { lat: 41.4864, lng: -81.7031 },
+        ],
+      },
+      {
+        id: 'w25th-st',
+        label: 'W 25th St',
+        kind: 'arterial',
+        points: [
+          { lat: 41.4914, lng: -81.7031 },
+          { lat: 41.4864, lng: -81.7031 },
+          { lat: 41.4820, lng: -81.7031 },
+        ],
+      },
+      {
+        id: 'lorain-ave',
+        label: 'Lorain Ave',
+        kind: 'arterial',
+        points: [
+          { lat: 41.4833, lng: -81.7072 },
+          { lat: 41.4847, lng: -81.7031 },
+          { lat: 41.4872, lng: -81.6988 },
+        ],
+      },
+      {
+        id: 'carnegie-promenade',
+        label: 'Carnegie Ave',
+        kind: 'promenade',
+        points: [
+          { lat: 41.4896, lng: -81.6910 },
+          { lat: 41.4890, lng: -81.6946 },
+        ],
+      },
+    ],
+  },
+};
+
+/**
+ * Converts a WGS84 latitude/longitude coordinate into Web Mercator slippy-map tile coordinates (x, y) at zoom `z`.
+ */
+export function latLngToWebMercatorTile(
+  lat: number,
+  lng: number,
+  zoom: number
+): { z: number; x: number; y: number } {
+  const z = Math.max(0, Math.min(20, Math.round(zoom)));
+  const n = Math.pow(2, z);
+  const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
+  const latRad = (clampedLat * Math.PI) / 180;
+  const x = Math.floor(((lng + 180) / 360) * n);
+  const y = Math.floor(
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+  );
+  return { z, x, y };
+}
+
+/**
+ * Converts Web Mercator tile (x, y, z) back to its northwest corner lat/lng coordinate.
+ */
+function webMercatorTileToLatLng(x: number, y: number, z: number): GeoPoint {
+  const n = Math.pow(2, z);
+  const lng = (x / n) * 360 - 180;
+  const latRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n)));
+  const lat = (latRad * 180) / Math.PI;
+  return { lat, lng };
+}
+
+/**
+ * Projects a WGS84 point into static SVG viewport coordinates within `bounds`.
+ */
+export function projectGeoPointToDistrictSnapshotSvg(
+  point: GeoPoint,
+  bounds: OfflineDistrictBounds,
+  width = 640,
+  height = 360,
+  padding = 28
+): { x: number; y: number } {
+  const innerW = Math.max(1, width - padding * 2);
+  const innerH = Math.max(1, height - padding * 2);
+  const lngSpan = Math.max(0.0001, bounds.maxLng - bounds.minLng);
+  const latSpan = Math.max(0.0001, bounds.maxLat - bounds.minLat);
+
+  const x = padding + ((point.lng - bounds.minLng) / lngSpan) * innerW;
+  const y = padding + ((bounds.maxLat - point.lat) / latSpan) * innerH;
+  return {
+    x: Number(x.toFixed(1)),
+    y: Number(y.toFixed(1)),
+  };
+}
+
+/**
+ * Builds a complete, static offline district map snapshot model from stored tile data
+ * for the selected landmark's district.
+ */
+export function buildOfflineDistrictSnapshot(params: {
+  selectedLandmark: LandmarkBlueprint;
+  landmarks: LandmarkBlueprint[];
+  packs: OfflineDistrictPack[];
+  downloadedPackIds: string[];
+  walkerPosition: GeoPoint;
+  svgWidth?: number;
+  svgHeight?: number;
+}): OfflineDistrictSnapshotModel {
+  const svgWidth = params.svgWidth ?? 640;
+  const svgHeight = params.svgHeight ?? 360;
+  const padding = 28;
+
+  const pack =
+    params.packs.find((p) => p.id === params.selectedLandmark.districtId) ||
+    params.packs.find((p) =>
+      p.landmarkIds.includes(params.selectedLandmark.id)
+    ) ||
+    params.packs[0];
+
+  const districtId = pack.id;
+  const tileGeo =
+    STORED_DISTRICT_TILE_DATA[districtId] ||
+    STORED_DISTRICT_TILE_DATA['downtown-public-square'];
+
+  const { bounds, zoomLevel } = tileGeo;
+  const isPackCachedLocally = params.downloadedPackIds.includes(pack.id);
+
+  // Enumerate stored z16 Web Mercator tiles covering the district bounds
+  const nwTile = latLngToWebMercatorTile(bounds.maxLat, bounds.minLng, zoomLevel);
+  const seTile = latLngToWebMercatorTile(bounds.minLat, bounds.maxLng, zoomLevel);
+  const storedTiles: OfflineDistrictStoredTile[] = [];
+  for (let tx = nwTile.x; tx <= seTile.x; tx++) {
+    for (let ty = nwTile.y; ty <= seTile.y; ty++) {
+      const tileNw = webMercatorTileToLatLng(tx, ty, zoomLevel);
+      const tileSe = webMercatorTileToLatLng(tx + 1, ty + 1, zoomLevel);
+      const p1 = projectGeoPointToDistrictSnapshotSvg(
+        tileNw,
+        bounds,
+        svgWidth,
+        svgHeight,
+        padding
+      );
+      const p2 = projectGeoPointToDistrictSnapshotSvg(
+        tileSe,
+        bounds,
+        svgWidth,
+        svgHeight,
+        padding
+      );
+      storedTiles.push({
+        z: zoomLevel,
+        x: tx,
+        y: ty,
+        tileKey: `z${zoomLevel}/${tx}/${ty}`,
+        rect: {
+          x: p1.x,
+          y: p1.y,
+          width: Math.max(1, Number((p2.x - p1.x).toFixed(1))),
+          height: Math.max(1, Number((p2.y - p1.y).toFixed(1))),
+        },
+      });
+    }
+  }
+
+  const streets: OfflineDistrictSnapshotStreet[] = tileGeo.streets.map((st) => {
+    const projected = st.points.map((pt) =>
+      projectGeoPointToDistrictSnapshotSvg(pt, bounds, svgWidth, svgHeight, padding)
+    );
+    const mid = projected[Math.floor(projected.length / 2)] || { x: 0, y: 0 };
+    return {
+      id: st.id,
+      label: st.label,
+      kind: st.kind,
+      polylinePoints: projected.map((p) => `${p.x},${p.y}`).join(' '),
+      labelPos: { x: mid.x, y: Number((mid.y - 7).toFixed(1)) },
+    };
+  });
+
+  const waterFeatures: OfflineDistrictSnapshotWater[] = tileGeo.waterFeatures.map(
+    (wf) => {
+      const projected = wf.points.map((pt) =>
+        projectGeoPointToDistrictSnapshotSvg(
+          pt,
+          bounds,
+          svgWidth,
+          svgHeight,
+          padding
+        )
+      );
+      const avgX =
+        projected.reduce((acc, p) => acc + p.x, 0) / Math.max(1, projected.length);
+      const avgY =
+        projected.reduce((acc, p) => acc + p.y, 0) / Math.max(1, projected.length);
+      return {
+        id: wf.id,
+        label: wf.label,
+        kind: wf.kind,
+        svgPoints: projected.map((p) => `${p.x},${p.y}`).join(' '),
+        labelPos: {
+          x: Number(avgX.toFixed(1)),
+          y: Number(avgY.toFixed(1)),
+        },
+      };
+    }
+  );
+
+  const districtLandmarks = params.landmarks
+    .filter(
+      (lm) => lm.districtId === districtId || pack.landmarkIds.includes(lm.id)
+    )
+    .sort((a, b) => a.walkingOrder - b.walkingOrder);
+
+  const landmarkPins: OfflineDistrictSnapshotPin[] = districtLandmarks.map(
+    (lm) => {
+      const pt = projectGeoPointToDistrictSnapshotSvg(
+        lm.tourAnchor,
+        bounds,
+        svgWidth,
+        svgHeight,
+        padding
+      );
+      return {
+        landmark: lm,
+        x: pt.x,
+        y: pt.y,
+        isSelected: lm.id === params.selectedLandmark.id,
+        distanceFromWalkerMeters: calculateHaversineDistanceMeters(
+          params.walkerPosition,
+          lm.tourAnchor
+        ),
+        bearingCardinal: calculateCompassBearing(
+          params.walkerPosition,
+          lm.tourAnchor
+        ).cardinal,
+      };
+    }
+  );
+
+  const districtTrailPoints = landmarkPins
+    .map((pin) => `${pin.x},${pin.y}`)
+    .join(' ');
+
+  const inDistrictViewport =
+    params.walkerPosition.lat >= bounds.minLat - 0.0015 &&
+    params.walkerPosition.lat <= bounds.maxLat + 0.0015 &&
+    params.walkerPosition.lng >= bounds.minLng - 0.0015 &&
+    params.walkerPosition.lng <= bounds.maxLng + 0.0015;
+
+  const rawWalkerPt = projectGeoPointToDistrictSnapshotSvg(
+    params.walkerPosition,
+    bounds,
+    svgWidth,
+    svgHeight,
+    padding
+  );
+  const clampedWalkerPt = {
+    x: Math.max(18, Math.min(svgWidth - 18, rawWalkerPt.x)),
+    y: Math.max(18, Math.min(svgHeight - 18, rawWalkerPt.y)),
+    inDistrictViewport,
+  };
+
+  const selectedPin = landmarkPins.find((p) => p.isSelected);
+  const activeVectorLine =
+    selectedPin && inDistrictViewport
+      ? {
+          x1: clampedWalkerPt.x,
+          y1: clampedWalkerPt.y,
+          x2: selectedPin.x,
+          y2: selectedPin.y,
+        }
+      : null;
+
+  // Compute physical 250m scale bar length in SVG pixels
+  const midLat = (bounds.minLat + bounds.maxLat) / 2;
+  const spanMeters = calculateHaversineDistanceMeters(
+    { lat: midLat, lng: bounds.minLng },
+    { lat: midLat, lng: bounds.maxLng }
+  );
+  const innerW = svgWidth - padding * 2;
+  const scaleMeters = 250;
+  const pixelWidth = Math.max(
+    40,
+    Math.min(180, Math.round((scaleMeters / Math.max(1, spanMeters)) * innerW))
+  );
+
+  return {
+    districtId,
+    districtName: pack.name,
+    pack,
+    isPackCachedLocally,
+    bounds,
+    zoomLevel,
+    storedTiles,
+    svgWidth,
+    svgHeight,
+    streets,
+    waterFeatures,
+    landmarkPins,
+    districtTrailPoints,
+    walkerPin: clampedWalkerPt,
+    activeVectorLine,
+    scaleBar: {
+      meters: scaleMeters,
+      label: `${scaleMeters} m`,
+      pixelWidth,
+    },
+    tileCacheSummary: `${storedTiles.length} stored z${zoomLevel} tiles · ${pack.vectorTilesMb} MB vector bundle`,
+  };
+}
+
+
 
 
 

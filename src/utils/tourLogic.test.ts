@@ -39,6 +39,9 @@ import {
   countVisibleLandmarkModels,
   buildTemporaryLiveLocationShareLink,
   parseTemporaryLiveLocationShareParams,
+  latLngToWebMercatorTile,
+  projectGeoPointToDistrictSnapshotSvg,
+  buildOfflineDistrictSnapshot,
 } from './tourLogic';
 import {
   CLEVELAND_LANDMARKS,
@@ -760,6 +763,119 @@ test('buildTemporaryLiveLocationShareLink and parseTemporaryLiveLocationSharePar
     null
   );
 });
+
+test('latLngToWebMercatorTile computes deterministic z16 Web Mercator tile indices for Downtown Cleveland', () => {
+  const terminalTower = CLEVELAND_LANDMARKS[0].tourAnchor;
+  const tile = latLngToWebMercatorTile(
+    terminalTower.lat,
+    terminalTower.lng,
+    16
+  );
+
+  assert.equal(tile.z, 16);
+  // Cleveland sits around x ~ 17890..17900, y ~ 24450..24465 at zoom 16
+  assert.ok(tile.x >= 17885 && tile.x <= 17905, `Unexpected x tile ${tile.x}`);
+  assert.ok(tile.y >= 24445 && tile.y <= 24470, `Unexpected y tile ${tile.y}`);
+});
+
+test('projectGeoPointToDistrictSnapshotSvg maps geographic bounds inside SVG padding', () => {
+  const bounds = {
+    minLat: 41.495,
+    maxLat: 41.505,
+    minLng: -81.7,
+    maxLng: -81.685,
+  };
+  const nw = projectGeoPointToDistrictSnapshotSvg(
+    { lat: bounds.maxLat, lng: bounds.minLng },
+    bounds,
+    640,
+    360,
+    28
+  );
+  const se = projectGeoPointToDistrictSnapshotSvg(
+    { lat: bounds.minLat, lng: bounds.maxLng },
+    bounds,
+    640,
+    360,
+    28
+  );
+
+  assert.equal(nw.x, 28);
+  assert.equal(nw.y, 28);
+  assert.equal(se.x, 612);
+  assert.equal(se.y, 332);
+});
+
+test('buildOfflineDistrictSnapshot builds stored-tile static snapshot per district with cache status and scale bar', () => {
+  const downtownSnapshot = buildOfflineDistrictSnapshot({
+    selectedLandmark: CLEVELAND_LANDMARKS[0], // Terminal Tower (downtown-public-square)
+    landmarks: CLEVELAND_LANDMARKS,
+    packs: OFFLINE_DISTRICT_PACKS,
+    downloadedPackIds: ['downtown-public-square'],
+    walkerPosition: CLEVELAND_LANDMARKS[0].tourAnchor,
+  });
+
+  assert.equal(downtownSnapshot.districtId, 'downtown-public-square');
+  assert.equal(downtownSnapshot.zoomLevel, 16);
+  assert.equal(downtownSnapshot.isPackCachedLocally, true);
+  assert.ok(downtownSnapshot.storedTiles.length >= 2);
+  assert.ok(
+    downtownSnapshot.storedTiles.every((t) => t.tileKey.startsWith('z16/'))
+  );
+  assert.equal(downtownSnapshot.landmarkPins.length, 2);
+  assert.equal(
+    downtownSnapshot.landmarkPins.find((p) => p.isSelected)?.landmark.id,
+    'terminal-tower'
+  );
+  assert.ok(downtownSnapshot.streets.length >= 4);
+  assert.ok(downtownSnapshot.waterFeatures.length >= 1);
+  assert.equal(downtownSnapshot.walkerPin.inDistrictViewport, true);
+  assert.ok(downtownSnapshot.activeVectorLine !== null);
+  assert.equal(downtownSnapshot.scaleBar.meters, 250);
+  assert.ok(
+    downtownSnapshot.scaleBar.pixelWidth >= 40 &&
+      downtownSnapshot.scaleBar.pixelWidth <= 180
+  );
+
+  // Switch to North Coast Harbor landmark while pack is not yet cached locally
+  const harborSnapshot = buildOfflineDistrictSnapshot({
+    selectedLandmark: CLEVELAND_LANDMARKS[2], // Rock Hall (north-coast-harbor)
+    landmarks: CLEVELAND_LANDMARKS,
+    packs: OFFLINE_DISTRICT_PACKS,
+    downloadedPackIds: ['downtown-public-square'],
+    walkerPosition: CLEVELAND_LANDMARKS[0].tourAnchor,
+  });
+
+  assert.equal(harborSnapshot.districtId, 'north-coast-harbor');
+  assert.equal(harborSnapshot.isPackCachedLocally, false);
+  assert.equal(harborSnapshot.landmarkPins.length, 2);
+  assert.equal(
+    harborSnapshot.landmarkPins.find((p) => p.isSelected)?.landmark.id,
+    'rock-hall'
+  );
+  assert.ok(
+    harborSnapshot.waterFeatures.some((wf) => wf.kind === 'lake'),
+    'Expected Lake Erie water feature in North Coast Harbor snapshot'
+  );
+
+  // Switch to Ohio City & Cuyahoga Bridges landmark
+  const bridgeSnapshot = buildOfflineDistrictSnapshot({
+    selectedLandmark: CLEVELAND_LANDMARKS[4], // Guardians of Traffic (ohio-city-bridges)
+    landmarks: CLEVELAND_LANDMARKS,
+    packs: OFFLINE_DISTRICT_PACKS,
+    downloadedPackIds: ['downtown-public-square', 'ohio-city-bridges'],
+    walkerPosition: CLEVELAND_LANDMARKS[4].tourAnchor,
+  });
+
+  assert.equal(bridgeSnapshot.districtId, 'ohio-city-bridges');
+  assert.equal(bridgeSnapshot.isPackCachedLocally, true);
+  assert.equal(bridgeSnapshot.landmarkPins.length, 2);
+  assert.ok(
+    bridgeSnapshot.streets.some((st) => st.kind === 'bridge'),
+    'Expected Hope Memorial Bridge geometry in Ohio City snapshot'
+  );
+});
+
 
 
 

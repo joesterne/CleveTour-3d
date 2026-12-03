@@ -189,14 +189,31 @@ function extractLivePlaceInfo(p: any): LiveGooglePlaceInfo {
   };
 }
 
-function checkQuotaError(err: unknown) {
+// Session-level deduplication cache for active browser session (prevents re-fetching on tab/mode switches)
+const sessionPlaceCache: Record<string, LiveGooglePlaceInfo> = {};
+const sessionPlaceInFlight = new Set<string>();
+let sessionFullTrailCache: {
+  stats: {
+    totalDistanceMeters: number;
+    totalDurationMinutes: number;
+    legs: RouteLegTelemetry[];
+  };
+  pathPoints: Array<{ lat: number; lng: number }>;
+} | null = null;
+let sessionFullTrailPromise: Promise<typeof sessionFullTrailCache> | null = null;
+
+function is429OrQuotaError(err: unknown): boolean {
   const msg = String(err);
-  if (
+  return (
     msg.includes('429') ||
     msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('OVER_QUERY_LIMIT') ||
     msg.includes('Quota')
-  ) {
+  );
+}
+
+function checkQuotaError(err: unknown) {
+  if (is429OrQuotaError(err)) {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   }
 }
@@ -210,6 +227,12 @@ interface RouteAndPlacesControllerProps {
   nearbyCategory: NearbyCategory;
   customSearchQuery: string;
   searchTriggerCounter: number;
+  livePlacesById: Record<string, LiveGooglePlaceInfo>;
+  cachedFullTrailStats?: {
+    totalDistanceMeters: number;
+    totalDurationMinutes: number;
+    legs: RouteLegTelemetry[];
+  } | null;
   onRouteComputed: (stats: {
     distanceMeters: number;
     durationMinutes: number;
@@ -234,6 +257,8 @@ const RouteAndPlacesController: React.FC<RouteAndPlacesControllerProps> = ({
   nearbyCategory,
   customSearchQuery,
   searchTriggerCounter,
+  livePlacesById,
+  cachedFullTrailStats,
   onRouteComputed,
   onFullTrailComputed,
   onPlaceLoaded,
@@ -246,137 +271,217 @@ const RouteAndPlacesController: React.FC<RouteAndPlacesControllerProps> = ({
 
   const activeLegPolylinesRef = useRef<MapPolylineInstance[]>([]);
   const fullTrailPolylinesRef = useRef<MapPolylineInstance[]>([]);
-  const placeCacheRef = useRef<Record<string, LiveGooglePlaceInfo>>({});
-  const hydratedAllLandmarksRef = useRef(false);
-  const computedFullTrailRef = useRef(false);
+  const quotaBlockedRef = useRef(false);
 
-  // 1. Hydrate ALL 6 Cleveland Landmarks with Real Google Places API (New) Data (Photos, Reviews, Hours, Summaries, Place IDs)
+  // 1. Hydrate the Active Selected Landmark On-Demand with Real Google Places API (New) Data
+  //    (Avoids bursting 6+ simultaneous SearchText calls on mount or tab switch)
   useEffect(() => {
-    if (offlineMode || !placesLib) return;
+    if (offlineMode || !placesLib || quotaBlockedRef.current) return;
+
+    const cached =
+      livePlacesById[selectedLandmark.id] ||
+      sessionPlaceCache[selectedLandmark.id];
+    if (cached) {
+      if (!livePlacesById[selectedLandmark.id]) {
+        onPlaceLoaded(selectedLandmark.id, cached);
+      }
+      return;
+    }
+
+    if (sessionPlaceInFlight.has(selectedLandmark.id)) return;
+
     const PlaceClass = (placesLib as any).Place;
     if (!PlaceClass || typeof PlaceClass.searchByText !== 'function') return;
 
-    if (hydratedAllLandmarksRef.current) return;
-    hydratedAllLandmarksRef.current = true;
-
-    landmarks.forEach((lm) => {
-      if (placeCacheRef.current[lm.id]) {
-        onPlaceLoaded(lm.id, placeCacheRef.current[lm.id]);
-        return;
-      }
-
-      PlaceClass.searchByText({
-        textQuery: lm.searchQuery,
-        fields: [
-          'id',
-          'displayName',
-          'formattedAddress',
-          'location',
-          'rating',
-          'userRatingCount',
-          'businessStatus',
-          'editorialSummary',
-          'regularOpeningHours',
-          'websiteURI',
-          'nationalPhoneNumber',
-          'googleMapsURI',
-          'photos',
-          'reviews',
-        ],
-        locationBias: lm.tourAnchor,
-        maxResultCount: 1,
-        language: 'en-US',
-        region: 'us',
-        internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
+    sessionPlaceInFlight.add(selectedLandmark.id);
+    PlaceClass.searchByText({
+      textQuery: selectedLandmark.searchQuery,
+      fields: [
+        'id',
+        'displayName',
+        'formattedAddress',
+        'location',
+        'rating',
+        'userRatingCount',
+        'businessStatus',
+        'editorialSummary',
+        'regularOpeningHours',
+        'websiteURI',
+        'nationalPhoneNumber',
+        'googleMapsURI',
+        'photos',
+        'reviews',
+      ],
+      locationBias: selectedLandmark.tourAnchor,
+      maxResultCount: 1,
+      language: 'en-US',
+      region: 'us',
+      internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
+    })
+      .then((res: any) => {
+        const p = res?.places?.[0];
+        if (!p) return;
+        const info = extractLivePlaceInfo(p);
+        sessionPlaceCache[selectedLandmark.id] = info;
+        onPlaceLoaded(selectedLandmark.id, info);
       })
-        .then((res: any) => {
-          const p = res?.places?.[0];
-          if (!p) return;
-          const info = extractLivePlaceInfo(p);
-          placeCacheRef.current[lm.id] = info;
-          onPlaceLoaded(lm.id, info);
-        })
-        .catch((err: unknown) => {
-          checkQuotaError(err);
-        });
-    });
-  }, [placesLib, landmarks, offlineMode, onPlaceLoaded]);
+      .catch((err: unknown) => {
+        if (is429OrQuotaError(err)) {
+          quotaBlockedRef.current = true;
+        }
+        checkQuotaError(err);
+      })
+      .finally(() => {
+        sessionPlaceInFlight.delete(selectedLandmark.id);
+      });
+  }, [
+    placesLib,
+    selectedLandmark.id,
+    selectedLandmark.searchQuery,
+    selectedLandmark.tourAnchor,
+    offlineMode,
+    livePlacesById,
+    onPlaceLoaded,
+  ]);
 
   // 2. Compute Complete 6-Stop Cleveland Walking Trail via Google Routes API (Route.computeRoutes)
   useEffect(() => {
     if (offlineMode || !routesLib || !map || landmarks.length < 2) return;
+
+    let cancelled = false;
+
+    const renderCachedFullTrail = (
+      trailData: NonNullable<typeof sessionFullTrailCache>
+    ) => {
+      if (cancelled) return;
+      fullTrailPolylinesRef.current.forEach((p) => p.setMap(null));
+      const gMaps = (window as unknown as { google?: { maps?: any } }).google
+        ?.maps;
+      if (gMaps?.Polyline && trailData.pathPoints.length > 1) {
+        const poly = new gMaps.Polyline({
+          path: trailData.pathPoints,
+          strokeColor: '#f59e0b',
+          strokeWeight: 4,
+          strokeOpacity: 0.65,
+          zIndex: 1,
+          map,
+        });
+        fullTrailPolylinesRef.current = [poly];
+      }
+      if (!cachedFullTrailStats) {
+        onFullTrailComputed(trailData.stats);
+      }
+    };
+
+    if (sessionFullTrailCache) {
+      renderCachedFullTrail(sessionFullTrailCache);
+      return () => {
+        cancelled = true;
+        fullTrailPolylinesRef.current.forEach((p) => p.setMap(null));
+        fullTrailPolylinesRef.current = [];
+      };
+    }
+
     const RouteClass = (routesLib as any).Route;
     if (!RouteClass || typeof RouteClass.computeRoutes !== 'function') return;
 
-    if (computedFullTrailRef.current) return;
-    computedFullTrailRef.current = true;
+    if (!sessionFullTrailPromise) {
+      const first = landmarks[0];
+      const last = landmarks[landmarks.length - 1];
+      const intermediates = landmarks.slice(1, -1).map((lm) => ({
+        location: { lat: lm.tourAnchor.lat, lng: lm.tourAnchor.lng },
+      }));
 
-    const first = landmarks[0];
-    const last = landmarks[landmarks.length - 1];
-    const intermediates = landmarks.slice(1, -1).map((lm) => ({
-      location: { lat: lm.tourAnchor.lat, lng: lm.tourAnchor.lng },
-    }));
-
-    RouteClass.computeRoutes({
-      origin: { lat: first.tourAnchor.lat, lng: first.tourAnchor.lng },
-      destination: { lat: last.tourAnchor.lat, lng: last.tourAnchor.lng },
-      intermediates,
-      travelMode: 'WALKING',
-      fields: ['path', 'distanceMeters', 'durationMillis', 'legs'],
-    })
-      .then((res: any) => {
-        const route = res?.routes?.[0];
-        if (!route) return;
-
-        fullTrailPolylinesRef.current.forEach((p) => p.setMap(null));
-        if (typeof route.createPolylines === 'function') {
-          const polys: MapPolylineInstance[] = route.createPolylines();
-          polys.forEach((poly) => {
-            poly.setOptions({
-              strokeColor: '#f59e0b',
-              strokeWeight: 4,
-              strokeOpacity: 0.65,
-              zIndex: 1,
-            });
-            poly.setMap(map);
-          });
-          fullTrailPolylinesRef.current = polys;
-        }
-
-        const legs: RouteLegTelemetry[] = Array.isArray(route.legs)
-          ? route.legs.map((leg: any, idx: number) => ({
-              fromTitle: landmarks[idx]?.shortTitle || `Stop ${idx + 1}`,
-              toTitle: landmarks[idx + 1]?.shortTitle || `Stop ${idx + 2}`,
-              distanceMeters:
-                leg.distanceMeters ??
-                calculateHaversineDistanceMeters(
-                  landmarks[idx].tourAnchor,
-                  landmarks[idx + 1].tourAnchor
-                ),
-              durationMinutes: leg.durationMillis
-                ? Math.max(1, Math.round(leg.durationMillis / 60000))
-                : 12,
-            }))
-          : [];
-
-        onFullTrailComputed({
-          totalDistanceMeters: route.distanceMeters ?? 4900,
-          totalDurationMinutes: route.durationMillis
-            ? Math.max(1, Math.round(route.durationMillis / 60000))
-            : 64,
-          legs,
-        });
+      sessionFullTrailPromise = RouteClass.computeRoutes({
+        origin: { lat: first.tourAnchor.lat, lng: first.tourAnchor.lng },
+        destination: { lat: last.tourAnchor.lat, lng: last.tourAnchor.lng },
+        intermediates,
+        travelMode: 'WALKING',
+        fields: ['path', 'distanceMeters', 'durationMillis', 'legs'],
       })
-      .catch((err: unknown) => {
-        checkQuotaError(err);
-      });
+        .then((res: any) => {
+          const route = res?.routes?.[0];
+          if (!route) return null;
+
+          const pathPoints: Array<{ lat: number; lng: number }> = [];
+          if (Array.isArray(route.path)) {
+            route.path.forEach((pt: any) => {
+              const lat =
+                typeof pt.lat === 'function' ? pt.lat() : Number(pt.lat);
+              const lng =
+                typeof pt.lng === 'function' ? pt.lng() : Number(pt.lng);
+              if (!Number.isNaN(lat) && !Number.isNaN(lng)) {
+                pathPoints.push({ lat, lng });
+              }
+            });
+          } else if (typeof route.createPolylines === 'function') {
+            const tempPolys: any[] = route.createPolylines();
+            tempPolys.forEach((poly) => {
+              const polyPath = poly.getPath?.();
+              const len = polyPath?.getLength?.() || 0;
+              for (let i = 0; i < len; i++) {
+                const pt = polyPath.getAt(i);
+                pathPoints.push({ lat: pt.lat(), lng: pt.lng() });
+              }
+            });
+          }
+
+          const legs: RouteLegTelemetry[] = Array.isArray(route.legs)
+            ? route.legs.map((leg: any, idx: number) => ({
+                fromTitle: landmarks[idx]?.shortTitle || `Stop ${idx + 1}`,
+                toTitle: landmarks[idx + 1]?.shortTitle || `Stop ${idx + 2}`,
+                distanceMeters:
+                  leg.distanceMeters ??
+                  calculateHaversineDistanceMeters(
+                    landmarks[idx].tourAnchor,
+                    landmarks[idx + 1].tourAnchor
+                  ),
+                durationMinutes: leg.durationMillis
+                  ? Math.max(1, Math.round(leg.durationMillis / 60000))
+                  : 12,
+              }))
+            : [];
+
+          const result = {
+            stats: {
+              totalDistanceMeters: route.distanceMeters ?? 4900,
+              totalDurationMinutes: route.durationMillis
+                ? Math.max(1, Math.round(route.durationMillis / 60000))
+                : 64,
+              legs,
+            },
+            pathPoints,
+          };
+          sessionFullTrailCache = result;
+          return result;
+        })
+        .catch((err: unknown) => {
+          checkQuotaError(err);
+          sessionFullTrailPromise = null;
+          return null;
+        });
+    }
+
+    const trailPromise = sessionFullTrailPromise;
+    trailPromise?.then((trailData) => {
+      if (trailData) {
+        renderCachedFullTrail(trailData);
+      }
+    });
 
     return () => {
+      cancelled = true;
       fullTrailPolylinesRef.current.forEach((p) => p.setMap(null));
       fullTrailPolylinesRef.current = [];
-      computedFullTrailRef.current = false;
     };
-  }, [routesLib, map, landmarks, offlineMode]);
+  }, [
+    routesLib,
+    map,
+    landmarks,
+    offlineMode,
+    cachedFullTrailStats,
+    onFullTrailComputed,
+  ]);
 
   // 3. Compute Active Pedestrian Walking Leg (Walker -> Selected Landmark or Selected Nearby Place)
   useEffect(() => {
@@ -908,6 +1013,16 @@ interface ClevelandWalkingMapProps {
   onToggleOfflineMode: () => void;
   livePlacesById: Record<string, LiveGooglePlaceInfo>;
   onPlaceLoaded: (landmarkId: string, info: LiveGooglePlaceInfo) => void;
+  cachedFullTrailStats?: {
+    totalDistanceMeters: number;
+    totalDurationMinutes: number;
+    legs: RouteLegTelemetry[];
+  } | null;
+  onFullTrailLoaded?: (stats: {
+    totalDistanceMeters: number;
+    totalDurationMinutes: number;
+    legs: RouteLegTelemetry[];
+  }) => void;
   mapsApiFailed?: boolean;
 }
 
@@ -921,13 +1036,16 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
   onToggleOfflineMode,
   livePlacesById,
   onPlaceLoaded,
+  cachedFullTrailStats = null,
+  onFullTrailLoaded,
   mapsApiFailed = false,
 }) => {
-  const apiKey =
+  const rawApiKey =
     (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
     (process.env.GOOGLE_MAPS_PLATFORM_KEY as string) ||
     (process.env.GOOGLE_MAPS_API_KEY as string) ||
     '';
+  const apiKey = typeof rawApiKey === 'string' ? rawApiKey.trim() : '';
 
   const canUseLiveMaps = Boolean(apiKey) && !mapsApiFailed && !offlineMode;
 
@@ -936,6 +1054,13 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
   >(!canUseLiveMaps ? 'OFFLINE_VECTOR' : 'STREET_VIEW_SPLIT');
 
   const [google3DFailed, setGoogle3DFailed] = useState(false);
+
+  const handleWalkingMap3DError = useCallback(() => {
+    setGoogle3DFailed(true);
+    setMapMode((prev) =>
+      prev === 'GOOGLE_EARTH_3D' ? 'STREET_VIEW_SPLIT' : prev
+    );
+  }, []);
 
   const walkingMap3DRef = useRef<Map3DRef | null>(null);
   const walking3DCameraPose = buildGoogle3DCameraPreset(
@@ -950,18 +1075,30 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
   );
 
   useEffect(() => {
-    if (mapMode === 'GOOGLE_EARTH_3D' && walkingMap3DRef.current?.map3d) {
+    const map3dEl = walkingMap3DRef.current?.map3d as
+      | (HTMLElement & {
+          flyCameraTo?: (opts: unknown) => Promise<void> | void;
+        })
+      | null
+      | undefined;
+    if (
+      mapMode === 'GOOGLE_EARTH_3D' &&
+      map3dEl &&
+      typeof map3dEl.flyCameraTo === 'function'
+    ) {
       try {
-        walkingMap3DRef.current.flyCameraTo({
-          endCamera: {
-            center: walking3DCameraPose.center,
-            range: walking3DCameraPose.range,
-            tilt: walking3DCameraPose.tilt,
-            heading: walking3DCameraPose.heading,
-            roll: 0,
-          },
-          durationMillis: 1400,
-        });
+        Promise.resolve(
+          map3dEl.flyCameraTo({
+            endCamera: {
+              center: walking3DCameraPose.center,
+              range: walking3DCameraPose.range,
+              tilt: walking3DCameraPose.tilt,
+              heading: walking3DCameraPose.heading,
+              roll: 0,
+            },
+            durationMillis: 1400,
+          })
+        ).catch(() => {});
       } catch {
         // Ignore
       }
@@ -984,13 +1121,27 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
     };
   });
 
-  const [fullTrailStats, setFullTrailStats] = useState<{
+  const [localFullTrailStats, setLocalFullTrailStats] = useState<{
     totalDistanceMeters: number;
     totalDurationMinutes: number;
     legs: RouteLegTelemetry[];
-  } | null>(null);
+  } | null>(cachedFullTrailStats || sessionFullTrailCache?.stats || null);
 
-  const [nearbyCategory, setNearbyCategory] = useState<NearbyCategory>('CAFE');
+  const fullTrailStats = cachedFullTrailStats || localFullTrailStats;
+
+  const handleFullTrailComputed = useCallback(
+    (stats: {
+      totalDistanceMeters: number;
+      totalDurationMinutes: number;
+      legs: RouteLegTelemetry[];
+    }) => {
+      setLocalFullTrailStats(stats);
+      onFullTrailLoaded?.(stats);
+    },
+    [onFullTrailLoaded]
+  );
+
+  const [nearbyCategory, setNearbyCategory] = useState<NearbyCategory>('NONE');
   const [customSearchInput, setCustomSearchInput] = useState<string>('');
   const [searchTriggerCounter, setSearchTriggerCounter] = useState<number>(0);
   const [discoveredPlaces, setDiscoveredPlaces] = useState<
@@ -1208,12 +1359,7 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
         canUseLiveMaps &&
         hasWebGL2Support &&
         !google3DFailed ? (
-          <WalkingMapErrorBoundary
-            onError={() => {
-              setGoogle3DFailed(true);
-              setMapMode('OFFLINE_VECTOR');
-            }}
-          >
+          <WalkingMapErrorBoundary onError={handleWalkingMap3DError}>
           <div
             className="relative w-full h-full"
             data-testid="walking-map-google-earth-3d-view"
@@ -1227,10 +1373,7 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
               defaultTilt={walking3DCameraPose.tilt}
               defaultHeading={walking3DCameraPose.heading}
               defaultRoll={0}
-              onError={() => {
-                setGoogle3DFailed(true);
-                setMapMode('OFFLINE_VECTOR');
-              }}
+              onError={handleWalkingMap3DError}
               internalUsageAttributionIds={[
                 'gmp_mcp_codeassist_v1_aistudio',
               ]}
@@ -1337,8 +1480,10 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
                   nearbyCategory={nearbyCategory}
                   customSearchQuery={customSearchInput}
                   searchTriggerCounter={searchTriggerCounter}
+                  livePlacesById={livePlacesById}
+                  cachedFullTrailStats={fullTrailStats}
                   onRouteComputed={setRouteStats}
-                  onFullTrailComputed={setFullTrailStats}
+                  onFullTrailComputed={handleFullTrailComputed}
                   onPlaceLoaded={onPlaceLoaded}
                   onNearbyPlacesLoaded={setDiscoveredPlaces}
                   onSearchingChange={setIsSearchingPlaces}

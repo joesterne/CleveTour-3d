@@ -288,6 +288,11 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const [google3DMapMode, setGoogle3DMapMode] = useState<'HYBRID' | 'SATELLITE'>('HYBRID');
   const [google3DOrbiting, setGoogle3DOrbiting] = useState<boolean>(false);
 
+  const handleMap3DError = useCallback(() => {
+    setGoogle3DFailed(true);
+    setViewportEngine('ARCHITECTURAL_3D_AR');
+  }, []);
+
   // Switch gracefully if offlineMode toggles on or Google Maps key/3D becomes unavailable
   useEffect(() => {
     if (
@@ -397,22 +402,34 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       liveLocationsById?.[selectedLandmark.id] || null
     );
     setGoogle3DOrbiting(false);
-    if (map3DRef.current?.map3d) {
+    const map3dEl = map3DRef.current?.map3d as
+      | (HTMLElement & {
+          flyCameraTo?: (opts: unknown) => Promise<void> | void;
+          flyCameraAround?: (opts: unknown) => Promise<void> | void;
+          stopCameraAnimation?: () => void;
+        })
+      | null
+      | undefined;
+    if (map3dEl) {
       try {
-        map3DRef.current.flyCameraTo({
-          endCamera: {
-            center: pose.center,
-            range: pose.range,
-            tilt: pose.tilt,
-            heading: pose.heading,
-            roll: pose.roll,
-          },
-          durationMillis: 1500,
-        });
+        if (typeof map3dEl.flyCameraTo === 'function') {
+          Promise.resolve(
+            map3dEl.flyCameraTo({
+              endCamera: {
+                center: pose.center,
+                range: pose.range,
+                tilt: pose.tilt,
+                heading: pose.heading,
+                roll: pose.roll,
+              },
+              durationMillis: 1500,
+            })
+          ).catch(() => {});
+        }
       } catch {
         // Fallback direct assignment if flyCameraTo is not yet ready
         try {
-          Object.assign(map3DRef.current.map3d, {
+          Object.assign(map3dEl, {
             center: pose.center,
             range: pose.range,
             tilt: pose.tilt,
@@ -431,30 +448,41 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       selectedLandmarkRef.current,
       liveLocationsById?.[selectedLandmarkRef.current.id] || null
     );
-    if (!map3DRef.current?.map3d) {
+    const map3dEl = map3DRef.current?.map3d as
+      | (HTMLElement & {
+          flyCameraAround?: (opts: unknown) => Promise<void> | void;
+          stopCameraAnimation?: () => void;
+        })
+      | null
+      | undefined;
+    if (!map3dEl) {
       setGoogle3DOrbiting((prev) => !prev);
       return;
     }
     if (google3DOrbiting) {
       try {
-        map3DRef.current.stopCameraAnimation();
+        map3dEl.stopCameraAnimation?.();
       } catch {
         // Ignore
       }
       setGoogle3DOrbiting(false);
     } else {
       try {
-        map3DRef.current.flyCameraAround({
-          camera: {
-            center: pose.center,
-            range: pose.range,
-            tilt: pose.tilt,
-            heading: pose.heading,
-            roll: 0,
-          },
-          durationMillis: 18000,
-          repeatCount: 1,
-        } as any);
+        if (typeof map3dEl.flyCameraAround === 'function') {
+          Promise.resolve(
+            map3dEl.flyCameraAround({
+              camera: {
+                center: pose.center,
+                range: pose.range,
+                tilt: pose.tilt,
+                heading: pose.heading,
+                roll: 0,
+              },
+              durationMillis: 18000,
+              repeatCount: 1,
+            })
+          ).catch(() => {});
+        }
       } catch {
         // Ignore
       }
@@ -819,18 +847,26 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     requestRenderRef.current();
     setGoogle3DOrbiting(false);
 
-    if (map3DRef.current?.map3d) {
+    const map3dEl = map3DRef.current?.map3d as
+      | (HTMLElement & {
+          flyCameraTo?: (opts: unknown) => Promise<void> | void;
+        })
+      | null
+      | undefined;
+    if (map3dEl && typeof map3dEl.flyCameraTo === 'function') {
       try {
-        map3DRef.current.flyCameraTo({
-          endCamera: {
-            center: google3DCameraPose.center,
-            range: google3DCameraPose.range,
-            tilt: google3DCameraPose.tilt,
-            heading: google3DCameraPose.heading,
-            roll: 0,
-          },
-          durationMillis: 1200,
-        });
+        Promise.resolve(
+          map3dEl.flyCameraTo({
+            endCamera: {
+              center: google3DCameraPose.center,
+              range: google3DCameraPose.range,
+              tilt: google3DCameraPose.tilt,
+              heading: google3DCameraPose.heading,
+              roll: 0,
+            },
+            durationMillis: 1200,
+          })
+        ).catch(() => {});
       } catch {
         // Ignore if Map3D element is not active
       }
@@ -1944,11 +1980,17 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     };
     window.addEventListener('resize', handleResize);
 
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
+
     // Initial render
     requestRender();
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost, false);
       controls.removeEventListener('start', handleControlStart);
       controls.removeEventListener('change', handleControlChange);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
@@ -2158,12 +2200,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               }`}
               data-testid="google-earth-3d-viewport-layer"
             >
-              <Map3DErrorBoundary
-                onError={() => {
-                  setGoogle3DFailed(true);
-                  setViewportEngine('ARCHITECTURAL_3D_AR');
-                }}
-              >
+              <Map3DErrorBoundary onError={handleMap3DError}>
                 <Map3D
                   ref={map3DRef}
                   id="cleveland-photorealistic-3d-map"
@@ -2178,10 +2215,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                   defaultHeading={google3DCameraPose.heading}
                   defaultRoll={0}
                   onCameraChanged={handleGoogle3DCameraChanged}
-                  onError={() => {
-                    setGoogle3DFailed(true);
-                    setViewportEngine('ARCHITECTURAL_3D_AR');
-                  }}
+                  onError={handleMap3DError}
                   internalUsageAttributionIds={[
                     'gmp_mcp_codeassist_v1_aistudio',
                   ]}
@@ -2256,9 +2290,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </div>
           )}
 
-        {/* Top-Left Minimal Spec Header */}
+        {/* Top-Left Minimal Spec Header & Stacked Model Visibility Drawer */}
         {!cleanMode && (
-        <div className="absolute top-3 left-3 right-3 md:right-auto md:top-4 md:left-4 z-10 pointer-events-auto md:max-w-md bg-[#0f172ae6] border border-slate-700/80 rounded-xl px-3.5 py-2.5 md:px-4 md:py-3 shadow-lg">
+        <div className="absolute top-3 left-3 right-3 md:right-auto md:top-4 md:left-4 z-20 pointer-events-none flex flex-col items-start gap-2 md:max-w-md">
+        <div className="w-full pointer-events-auto bg-[#0f172ae6] border border-slate-700/80 rounded-xl px-3.5 py-2.5 md:px-4 md:py-3 shadow-lg">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-mono text-amber-400 truncate">
               <span>Stop 0{selectedLandmark.walkingOrder}</span>
@@ -2360,71 +2395,9 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </button>
           </div>
         </div>
-        )}
 
-        {/* Top-Right 3D Engine Switcher (Google Earth 3D Tiles vs Architectural 3D AR), Audio & ViroReact Controls (Desktop md+) */}
-        {!cleanMode && (
-        <div className="hidden md:flex absolute top-4 right-4 z-10 items-center gap-2 pointer-events-auto">
-          <div
-            className="flex items-center bg-[#0f172ae6] p-1 rounded-xl border border-slate-700 shadow-lg"
-            role="group"
-            aria-label="3D Viewport Data Source Switcher"
-          >
-            <button
-              type="button"
-              onClick={() => setViewportEngine('GOOGLE_EARTH_3D')}
-              data-testid="engine-google-earth-3d-btn"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                viewportEngine === 'GOOGLE_EARTH_3D'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>Google Earth 3D Tiles</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewportEngine('ARCHITECTURAL_3D_AR')}
-              data-testid="engine-architectural-3d-btn"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                viewportEngine === 'ARCHITECTURAL_3D_AR'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Architectural 3D Mesh</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => toggleNarration(selectedLandmark, selectedFact)}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-              audioSpeaking
-                ? 'bg-amber-500 text-slate-950 border-amber-400'
-                : 'bg-[#0f172ae6] text-slate-200 border-slate-700 hover:border-slate-500'
-            }`}
-          >
-            {audioSpeaking ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            <span>{audioSpeaking ? 'Stop Audio Guide' : 'Play Audio Guide'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenViroExport(selectedLandmark)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0f172ae6] text-sky-300 border border-sky-500/40 hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            <span>ViroReact AR Code</span>
-          </button>
-        </div>
-        )}
-
-        {/* Model Visibility Controls Drawer (Top-Left beneath Spec Header) */}
-        {!cleanMode && (
-        <div className="hidden md:block absolute top-[148px] left-4 z-20 pointer-events-auto">
+        {/* Model Visibility Controls Drawer (Stacked cleanly beneath Spec Header) */}
+        <div className="hidden md:block pointer-events-auto">
           <button
             type="button"
             onClick={() => setVisibilityPanelOpen((o) => !o)}
@@ -2533,6 +2506,67 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </div>
           )}
         </div>
+        </div>
+        )}
+
+        {/* Top-Right 3D Engine Switcher (Google Earth 3D Tiles vs Architectural 3D AR), Audio & ViroReact Controls (Desktop md+) */}
+        {!cleanMode && (
+        <div className="hidden md:flex absolute top-4 right-4 z-10 items-center gap-2 pointer-events-auto">
+          <div
+            className="flex items-center bg-[#0f172ae6] p-1 rounded-xl border border-slate-700 shadow-lg"
+            role="group"
+            aria-label="3D Viewport Data Source Switcher"
+          >
+            <button
+              type="button"
+              onClick={() => setViewportEngine('GOOGLE_EARTH_3D')}
+              data-testid="engine-google-earth-3d-btn"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                viewportEngine === 'GOOGLE_EARTH_3D'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Google Earth 3D Tiles</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewportEngine('ARCHITECTURAL_3D_AR')}
+              data-testid="engine-architectural-3d-btn"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                viewportEngine === 'ARCHITECTURAL_3D_AR'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Architectural 3D Mesh</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => toggleNarration(selectedLandmark, selectedFact)}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+              audioSpeaking
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-[#0f172ae6] text-slate-200 border-slate-700 hover:border-slate-500'
+            }`}
+          >
+            {audioSpeaking ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <span>{audioSpeaking ? 'Stop Audio Guide' : 'Play Audio Guide'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenViroExport(selectedLandmark)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0f172ae6] text-sky-300 border border-sky-500/40 hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            <span>ViroReact AR Code</span>
+          </button>
+        </div>
         )}
 
         {/* Transparent 3D Compass Needle (Top-Right Corner) Guiding to Next Walking Path Landmark */}
@@ -2631,7 +2665,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         {!cleanMode && arLensActive && (
           <div className="absolute inset-0 pointer-events-none z-10">
             {/* Subtle ViroReact & Google Maps 3D Spatial Calibration Reticle + Direct Share AR View Button */}
-            <div className="hidden md:flex items-center gap-2 absolute bottom-28 right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto">
+            <div className="hidden md:flex items-center gap-2 absolute top-[152px] right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto shadow-lg">
               <span>
                 {viewportEngine === 'GOOGLE_EARTH_3D'
                   ? `Google Maps 3D (<gmp-map-3d>) · Range ${google3DCameraPose.range}m · Era ≤ ${eraMaxYear}`

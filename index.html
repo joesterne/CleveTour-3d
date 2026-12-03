@@ -14,6 +14,80 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body>
+    <script>
+      (function () {
+        if (window.__gmpScriptErrorGuardInstalled) return;
+        window.__gmpScriptErrorGuardInstalled = true;
+        window.__gmpScriptErrorDetected = false;
+        window.__gmpAuthFailureDetected = false;
+
+        function isGoogleMapsScriptLoadError(ev) {
+          var target = ev && ev.target;
+          return Boolean(
+            target &&
+              target.tagName === 'SCRIPT' &&
+              typeof target.src === 'string' &&
+              target.src.indexOf('maps.googleapis.com/maps/api/js') !== -1
+          );
+        }
+
+        function triggerMapsScriptFallback() {
+          window.__gmpScriptErrorDetected = true;
+          try {
+            window.dispatchEvent(new CustomEvent('gmp-script-error'));
+          } catch (_) {}
+        }
+
+        function triggerMapsAuthFailure() {
+          window.__gmpAuthFailureDetected = true;
+          try {
+            window.dispatchEvent(new CustomEvent('gmp-auth-failure'));
+          } catch (_) {}
+        }
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (isGoogleMapsScriptLoadError(event)) {
+              event.preventDefault();
+              triggerMapsScriptFallback();
+            }
+          },
+          true
+        );
+
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            var reason = event && event.reason;
+            var reasonStr = '';
+            try {
+              reasonStr = String(
+                (reason && (reason.message || reason.name || reason)) || ''
+              );
+            } catch (_) {}
+            if (
+              reasonStr.indexOf('OverQuotaMapError') !== -1 ||
+              reasonStr.indexOf('QuotaExceededError') !== -1
+            ) {
+              event.preventDefault();
+              try {
+                window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+              } catch (_) {}
+            } else if (
+              reasonStr.indexOf('BillingNotEnabledMapError') !== -1 ||
+              reasonStr.indexOf('ApiNotActivatedMapError') !== -1 ||
+              reasonStr.indexOf('RefererNotAllowedMapError') !== -1 ||
+              reasonStr.indexOf('InvalidKeyMapError') !== -1
+            ) {
+              event.preventDefault();
+              triggerMapsAuthFailure();
+            }
+          },
+          true
+        );
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

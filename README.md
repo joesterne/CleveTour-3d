@@ -35,10 +35,11 @@
 - **Keyboard Shortcuts**: Press **`H`** to collapse/expand the bottom control dock, **`C`** to toggle Clean Mode, and **`Escape`** to exit Clean Mode.
 - **Transparent 3D Next-Landmark Compass & Gyroscope Overlay**: Top-right 3D compass needle and lower-left gimbal driven by the `DeviceOrientationEvent` API (with manual yaw calibration slider) to guide walkers toward the next stop along the route.
 
-### 2. Live Google Maps Pedestrian Guide & Offline Vector Map (`ClevelandWalkingMap`)
+### 2. Live Google Maps Pedestrian Guide & Offline Maps (`ClevelandWalkingMap` + `OfflineDistrictSnapshot`)
 - **Pedestrian Routes & Places (New)**: Computes live walking legs and full 6-stop trail telemetry via Google Routes API, hydrates landmark photos, ratings, editorial summaries, and reviews via Places API (New), and lets users search nearby cafes, restaurants, museums, and RTA transit stations.
 - **360° Street-Level Vista Split View**: Interactive azimuth/tilt panning view paired with deep links into Google Street View.
 - **Google Earth 3D & Offline Topographic Vector Trail**: Dedicated 3D corridor map and a full Lake Erie / Cuyahoga River SVG vector fallback with 180m geofence rings when offline or unkeyed.
+- **Static Offline District Map Snapshot (`OfflineDistrictSnapshot`)**: Rendered automatically in the **Walking Guide** section whenever **Offline Mode** is toggled on. Builds a simplified, static SVG snapshot from stored `z16` Web Mercator tile data (`z16/x/y`) for the active landmark's district (`Downtown & Public Square`, `North Coast Harbor`, or `Ohio City & Bridges`), displaying tile grid keys, streets/bridges, Lake Erie and Cuyahoga River water features, district stops, walker GPS pin, 250 m scale bar, stored tile manifest, and one-click district pack caching.
 
 ### 3. Pedestrian Telemetry, Geofencing & Haptics (`App.tsx` + `tourLogic.ts`)
 - **Interactive Walk Simulator & Live GPS Sync**: Scrub continuously along the 6-stop corridor (`interpolateTrailPosition`) or sync real browser geolocation (`navigator.geolocation`).
@@ -110,7 +111,7 @@
     ├── data
     │   └── clevelandLandmarks.ts       # 6 landmarks, 13 AR nodes, offline packs, badges, quizzes
     ├── utils
-    │   ├── tourLogic.ts                # Geodesic math, geofences, badges, weather, compass, quizzes, live-location URLs
+    │   ├── tourLogic.ts                # Geodesic math, geofences, badges, weather, compass, Web Mercator z16 tile snapshots, live-location URLs
     │   └── tourLogic.test.ts           # Unit test suite (Node test runner via tsx)
     └── components
         ├── Cleveland3DViewport.tsx     # Three.js + Google Map3D viewport, .ar-lens-controls, AR & live-location modals
@@ -121,6 +122,7 @@
         ├── LandmarkHighlightReel.tsx   # 30-second animated canvas landmark highlight reel
         ├── LandmarkQuizModal.tsx       # 3-question arrival quiz awarding badge progress
         ├── OfflineDistrictManager.tsx  # Offline district pack downloader & ViroReact JSX exporter
+        ├── OfflineDistrictSnapshot.tsx # Static stored-tile z16 district map snapshot for Walking Guide Offline Mode
         ├── SpeechAudioVisualizer.tsx   # Phonetic audio visualizer & HRTF 3D spatial speech audio
         └── TouristProfileAndShare.tsx  # Passport badges, favorites, field notes & Postcard Studio
 ```
@@ -173,12 +175,12 @@ See `.env.example` for all supported variables:
 | `npm run preview` | Previews the production `dist/` build locally |
 | `npm run lint` | Runs strict TypeScript type-checking (`tsc --noEmit`) |
 | `npm run clean` | Removes `dist/` and temporary build artifacts |
-| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 26-test unit suite covering geospatial math, geofences, badges, weather parsing, 3D compass alignment, quizzes, and live-location share links |
+| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 29-test unit suite covering geospatial math, geofences, badges, weather parsing, 3D compass alignment, quizzes, live-location share links, and offline `z16` district map snapshots |
 
 ---
 
 ## Offline & Fallback Resilience
 
-- **API-Keyless Safe Boot**: `<APIProvider>` is conditionally mounted only when a valid Google Maps API key is present and has not errored, preventing unkeyed cross-origin script errors.
+- **Safe Google Maps API Initialization**: `<APIProvider>` initializes cleanly when a valid Maps API key is configured, monitors SDK auth/loading status (`gm_authFailure` & `APILoadingStatus`), and serializes initial Places/Routes lookups with fallback caching to avoid rate-limit bursts or uncaught cross-origin `Script error.` failures.
 - **WebGL2 & ErrorBoundary Guards**: Both 3D map layers (`Cleveland3DViewport` and `ClevelandWalkingMap`) probe for WebGL2 support and wrap `<Map3D>` / `<GoogleMap>` in React Error Boundaries that gracefully fall back to the Three.js architectural mesh or offline vector trail if hardware acceleration or quota limits fail.
 - **Persistent Tourist State**: Favorites, visited landmarks, field notes, offline district downloads, quiz scores, haptic settings, and shared discovery postcards persist automatically in `localStorage`.
