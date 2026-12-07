@@ -54,6 +54,8 @@ import { LandmarkQuizModal } from './components/LandmarkQuizModal';
 import { DistrictAmbientSoundscape } from './components/DistrictAmbientSoundscape';
 import { LandmarkHighlightReel } from './components/LandmarkHighlightReel';
 import { OfflineDistrictSnapshot } from './components/OfflineDistrictSnapshot';
+import { LandmarkWeatherForecast } from './components/LandmarkWeatherForecast';
+import { UiModalTogglesMenu } from './components/UiModalTogglesMenu';
 import {
   Activity,
   Award,
@@ -249,6 +251,17 @@ export default function App() {
 
   const [activeQuizLandmark, setActiveQuizLandmark] =
     useState<LandmarkBlueprint | null>(null);
+  const [arShareModalOpen, setArShareModalOpen] = useState<boolean>(false);
+  const [liveLocationModalOpen, setLiveLocationModalOpen] =
+    useState<boolean>(false);
+  const [visibilityPanelOpen, setVisibilityPanelOpen] =
+    useState<boolean>(false);
+  const [arWaypointsEnabled, setArWaypointsEnabled] = useState<boolean>(true);
+  const [gyroCompassVisible, setGyroCompassVisible] = useState<boolean>(true);
+  const [magnifierActive, setMagnifierActive] = useState<boolean>(false);
+  const [cleanMode, setCleanMode] = useState<boolean>(false);
+  const [walkTelemetryModalOpen, setWalkTelemetryModalOpen] =
+    useState<boolean>(false);
 
   const [offlineMode, setOfflineMode] = useState(false);
   const [livePlacesById, setLivePlacesById] = useState<
@@ -310,6 +323,17 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [quizResultsByLandmarkId]);
+
+  useEffect(() => {
+    if (!walkTelemetryModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setWalkTelemetryModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [walkTelemetryModalOpen]);
 
   // Foot-Traffic Walking Position & Geofence Push Notification State
   const [trailProgress, setTrailProgress] = useState<number>(() =>
@@ -908,7 +932,7 @@ export default function App() {
       )}
 
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="flex items-center justify-between gap-8 px-6 py-4 border-b border-slate-800/90 bg-[#0b111e]/95 sticky top-0 z-40">
+      <header className="flex items-center justify-between gap-2 sm:gap-4 lg:gap-6 px-3 sm:px-6 py-3 sm:py-4 border-b border-slate-800/90 bg-[#0b111e]/95 sticky top-0 z-40">
         {/* Zone 1: Single text element wordmark */}
         <a
           href="#top"
@@ -916,7 +940,7 @@ export default function App() {
             e.preventDefault();
             setActiveSection('TOUR_3D');
           }}
-          className="text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0"
+          className="text-base sm:text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0"
         >
           CleveTour 3D
         </a>
@@ -924,7 +948,7 @@ export default function App() {
         {/* Zone 2: 4 concise single-line navigation links */}
         <nav
           aria-label="Primary Navigation"
-          className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300"
+          className="hidden lg:flex items-center gap-4 xl:gap-6 text-sm font-medium text-slate-300"
         >
           <button
             type="button"
@@ -972,15 +996,140 @@ export default function App() {
           </button>
         </nav>
 
-        {/* Zone 3: 1 Primary Action Button */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Primary Action, Walk Telemetry Modal Toggle & Hamburger Modal Toggles Menu */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setWalkTelemetryModalOpen((prev) => !prev)}
+            aria-expanded={walkTelemetryModalOpen}
+            aria-controls="walk-telemetry-modal"
+            data-testid="toggle-walk-telemetry-modal-btn"
+            aria-label="Toggle Walk Simulator and Trail Telemetry modal"
+            className={`px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              walkTelemetryModalOpen
+                ? 'bg-sky-500/20 border-sky-400/70 text-sky-200'
+                : 'bg-slate-900 border-slate-700 text-slate-200 hover:text-white hover:border-slate-500'
+            }`}
+          >
+            <Footprints className="w-4 h-4 text-sky-400 shrink-0" />
+            <span className="hidden sm:inline">Walk Telemetry</span>
+          </button>
+
           <button
             type="button"
             onClick={handleAdvanceWalkStep}
-            className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="px-3 sm:px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Walk Next Stop
           </button>
+
+          <UiModalTogglesMenu
+            landmarkTitle={selectedLandmark.shortTitle}
+            walkTelemetryModalOpen={walkTelemetryModalOpen}
+            onToggleWalkTelemetryModal={() =>
+              setWalkTelemetryModalOpen((prev) => !prev)
+            }
+            quizModalOpen={Boolean(activeQuizLandmark)}
+            onToggleQuizModal={() =>
+              setActiveQuizLandmark((prev) => (prev ? null : selectedLandmark))
+            }
+            arShareModalOpen={arShareModalOpen}
+            onToggleArShareModal={() => {
+              setArShareModalOpen((prev) => {
+                const next = !prev;
+                if (next) setActiveSection('TOUR_3D');
+                return next;
+              });
+            }}
+            liveLocationModalOpen={liveLocationModalOpen}
+            onToggleLiveLocationModal={() => {
+              setLiveLocationModalOpen((prev) => {
+                const next = !prev;
+                if (next) setActiveSection('TOUR_3D');
+                return next;
+              });
+            }}
+            factDialogOpen={Boolean(selectedFact)}
+            onToggleFactDialog={() => {
+              setActiveSection('TOUR_3D');
+              if (cleanMode) {
+                setCleanMode(false);
+                if (!selectedFact) {
+                  setSelectedFact(selectedLandmark.arFacts[0] || null);
+                }
+                return;
+              }
+              if (selectedFact) {
+                setSelectedFact(null);
+              } else {
+                setSelectedFact(selectedLandmark.arFacts[0] || null);
+              }
+            }}
+            modelVisibilityDrawerOpen={visibilityPanelOpen}
+            onToggleModelVisibilityDrawer={() => {
+              setVisibilityPanelOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  setActiveSection('TOUR_3D');
+                  setCleanMode(false);
+                }
+                return next;
+              });
+            }}
+            arLensActive={arLensActive}
+            onToggleArLens={() => {
+              setActiveSection('TOUR_3D');
+              if (cleanMode) {
+                setCleanMode(false);
+                setArLensActive(true);
+              } else {
+                setArLensActive((prev) => !prev);
+              }
+            }}
+            arWaypointsEnabled={arWaypointsEnabled}
+            onToggleArWaypoints={() => {
+              setActiveSection('TOUR_3D');
+              if (cleanMode) {
+                setCleanMode(false);
+                setArWaypointsEnabled(true);
+              } else {
+                setArWaypointsEnabled((prev) => !prev);
+              }
+            }}
+            gyroCompassVisible={gyroCompassVisible}
+            onToggleGyroCompass={() => {
+              setActiveSection('TOUR_3D');
+              if (cleanMode) {
+                setCleanMode(false);
+                setGyroCompassVisible(true);
+              } else {
+                setGyroCompassVisible((prev) => !prev);
+              }
+            }}
+            magnifierActive={magnifierActive}
+            onToggleMagnifier={() => {
+              setActiveSection('TOUR_3D');
+              if (cleanMode) {
+                setCleanMode(false);
+                setMagnifierActive(true);
+              } else {
+                setMagnifierActive((prev) => !prev);
+              }
+            }}
+            cleanMode={cleanMode}
+            onToggleCleanMode={() => {
+              setActiveSection('TOUR_3D');
+              setCleanMode((prev) => !prev);
+            }}
+            onCloseAllModals={() => {
+              setWalkTelemetryModalOpen(false);
+              setActiveQuizLandmark(null);
+              setArShareModalOpen(false);
+              setLiveLocationModalOpen(false);
+              setVisibilityPanelOpen(false);
+              setSelectedFact(null);
+            }}
+          />
         </div>
       </header>
 
@@ -1336,234 +1485,271 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-8 pb-24 md:pb-12">
-        {/* Foot-Traffic Walk Simulator & Live Google Maps Grounding Status Bar */}
-        <section
-          aria-label="Pedestrian Walk Simulator and Trail Telemetry"
-          className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-3"
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2 rounded-xl bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                <Footprints className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-xs font-mono text-slate-400">
-                  Active Foot-Traffic Coordinates · {walkerPosition.lat.toFixed(4)}°N,{' '}
-                  {Math.abs(walkerPosition.lng).toFixed(4)}°W
-                </div>
-                <div className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
-                  <span>
-                    Stop 0{selectedLandmark.walkingOrder} of 06:{' '}
-                    {livePlacesById[selectedLandmark.id]?.displayName ||
-                      selectedLandmark.shortTitle}{' '}
-                    ({selectedLandmark.districtName})
-                  </span>
-                  {typeof livePlacesById[selectedLandmark.id]?.rating ===
-                    'number' && (
-                    <span className="text-xs font-mono text-amber-400">
-                      ★ {livePlacesById[selectedLandmark.id].rating?.toFixed(1)} (
-                      {livePlacesById[
-                        selectedLandmark.id
-                      ].userRatingCount?.toLocaleString()}{' '}
-                      Google reviews)
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Interactive Walking Path Scrubber */}
-            <div className="flex-1 max-w-md flex items-center gap-3">
-              <label
-                htmlFor="trail-scrubber"
-                className="text-xs font-mono text-amber-400 whitespace-nowrap shrink-0"
-              >
-                Walk Trail:
-              </label>
-              <input
-                id="trail-scrubber"
-                type="range"
-                min={0}
-                max={CLEVELAND_LANDMARKS.length - 1}
-                step={0.05}
-                value={trailProgress}
-                onChange={(e) => handleTrailSliderChange(Number(e.target.value))}
-                className="w-full accent-amber-500 cursor-pointer"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const mapEl = document.querySelector(
-                    '[data-testid="cleveland-walking-map-section"]'
-                  );
-                  if (mapEl) {
-                    mapEl.scrollIntoView({ behavior: 'smooth' });
-                  } else {
-                    setActiveSection('WALKING_GUIDE');
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold whitespace-nowrap"
-              >
-                Live Google Map & 360° Street View ↓
-              </button>
-              <button
-                type="button"
-                onClick={handleRequestDeviceGps}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium whitespace-nowrap"
-              >
-                Sync Live GPS
-              </button>
-              <button
-                type="button"
-                onClick={() => setOfflineMode((prev) => !prev)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                  offlineMode
-                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
-                }`}
-              >
-                {offlineMode ? 'Offline Mode: ON' : 'Offline Mode: OFF'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !hapticsEnabled;
-                  setHapticsEnabled(next);
-                  if (next) {
-                    fireTourHaptic(
-                      'LANDMARK_ARRIVAL',
-                      selectedLandmark.shortTitle,
-                      true
-                    );
-                  }
-                }}
-                aria-pressed={hapticsEnabled}
-                data-testid="toggle-haptics-btn"
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                  hapticsEnabled
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>{hapticsEnabled ? 'Haptics: ON' : 'Haptics: OFF'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Web Vibration API Tactile Haptic Feedback Telemetry Strip */}
-          {lastHapticPulse && (
-            <div
-              className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
-              data-testid="active-haptic-pulse-indicator"
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-6 sm:space-y-8 pb-24 lg:pb-12">
+        {/* Foot-Traffic Walk Simulator & Live Google Maps Grounding Modal */}
+        {walkTelemetryModalOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                setWalkTelemetryModalOpen(false);
+              }
+            }}
+          >
+            <section
+              id="walk-telemetry-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Pedestrian Walk Simulator and Trail Telemetry"
+              data-testid="walk-telemetry-modal"
+              className="w-full max-w-4xl max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-700/90 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-4"
             >
-              <div className="flex flex-wrap items-center gap-2 text-slate-300">
-                <span
-                  className={`flex items-center gap-1.5 font-semibold ${
-                    hapticsEnabled ? 'text-amber-400' : 'text-slate-500'
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-800">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 rounded-xl bg-sky-500/15 text-sky-400 border border-sky-500/30 shrink-0">
+                    <Footprints className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-mono text-amber-400 uppercase tracking-wider">
+                      Walk Telemetry &amp; Audio Controls
+                    </div>
+                    <h2 className="text-sm sm:text-base font-bold text-white truncate">
+                      Pedestrian Walk Simulator &amp; Trail Telemetry
+                    </h2>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWalkTelemetryModalOpen(false)}
+                  data-testid="close-walk-telemetry-modal-btn"
+                  aria-label="Close Walk Simulator and Trail Telemetry modal"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Close</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-mono text-slate-400">
+                    Active Foot-Traffic Coordinates · {walkerPosition.lat.toFixed(4)}°N,{' '}
+                    {Math.abs(walkerPosition.lng).toFixed(4)}°W
+                  </div>
+                  <div className="text-sm font-bold text-white flex flex-wrap items-center gap-2 mt-0.5">
+                    <span>
+                      Stop 0{selectedLandmark.walkingOrder} of 06:{' '}
+                      {livePlacesById[selectedLandmark.id]?.displayName ||
+                        selectedLandmark.shortTitle}{' '}
+                      ({selectedLandmark.districtName})
+                    </span>
+                    {typeof livePlacesById[selectedLandmark.id]?.rating ===
+                      'number' && (
+                      <span className="text-xs font-mono text-amber-400">
+                        ★ {livePlacesById[selectedLandmark.id].rating?.toFixed(1)} (
+                        {livePlacesById[
+                          selectedLandmark.id
+                        ].userRatingCount?.toLocaleString()}{' '}
+                        Google reviews)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Interactive Walking Path Scrubber */}
+                <div className="flex-1 lg:max-w-sm flex items-center gap-3">
+                  <label
+                    htmlFor="trail-scrubber"
+                    className="text-xs font-mono text-amber-400 whitespace-nowrap shrink-0"
+                  >
+                    Walk Trail:
+                  </label>
+                  <input
+                    id="trail-scrubber"
+                    type="range"
+                    min={0}
+                    max={CLEVELAND_LANDMARKS.length - 1}
+                    step={0.05}
+                    value={trailProgress}
+                    onChange={(e) => handleTrailSliderChange(Number(e.target.value))}
+                    className="w-full accent-amber-500 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalkTelemetryModalOpen(false);
+                    const mapEl = document.querySelector(
+                      '[data-testid="cleveland-walking-map-section"]'
+                    );
+                    if (mapEl) {
+                      mapEl.scrollIntoView({ behavior: 'smooth' });
+                    } else {
+                      setActiveSection('WALKING_GUIDE');
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Live Google Map &amp; 360° Street View ↓
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRequestDeviceGps}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium whitespace-nowrap cursor-pointer"
+                >
+                  Sync Live GPS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOfflineMode((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                    offlineMode
+                      ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
                   }`}
                 >
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>
-                    {hapticsEnabled
-                      ? 'Web Vibration API Haptic Active:'
-                      : 'Web Vibration API Haptics Muted:'}
-                  </span>
-                </span>
-                <span
-                  className="text-white font-semibold"
-                  data-testid="haptic-pulse-label"
+                  {offlineMode ? 'Offline Mode: ON' : 'Offline Mode: OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !hapticsEnabled;
+                    setHapticsEnabled(next);
+                    if (next) {
+                      fireTourHaptic(
+                        'LANDMARK_ARRIVAL',
+                        selectedLandmark.shortTitle,
+                        true
+                      );
+                    }
+                  }}
+                  aria-pressed={hapticsEnabled}
+                  data-testid="toggle-haptics-btn"
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    hapticsEnabled
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
                 >
-                  {lastHapticPulse.label}
-                </span>
-                <span aria-hidden="true" className="text-slate-600">
-                  ·
-                </span>
-                <span
-                  className="text-sky-300"
-                  data-testid="haptic-pulse-context"
-                >
-                  {lastHapticPulse.contextTitle}
-                </span>
-                <span aria-hidden="true" className="text-slate-600">
-                  ·
-                </span>
-                <span
-                  className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-amber-300"
-                  data-testid="haptic-pulse-pattern"
-                >
-                  Pattern: [{lastHapticPulse.patternNotation}] ({lastHapticPulse.totalDurationMs}ms)
-                </span>
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>{hapticsEnabled ? 'Haptics: ON' : 'Haptics: OFF'}</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  fireTourHaptic(
-                    'LANDMARK_ARRIVAL',
-                    selectedLandmark.shortTitle
-                  )
-                }
-                disabled={!hapticsEnabled}
-                data-testid="test-haptic-pulse-btn"
-                className="text-[11px] font-mono text-amber-400 hover:text-amber-300 disabled:text-slate-600 underline cursor-pointer shrink-0"
-              >
-                Test Tactile Pulse
-              </button>
-            </div>
-          )}
-
-          {/* Dynamic District Ambient Soundscape (Web Audio API) */}
-          <DistrictAmbientSoundscape selectedLandmark={selectedLandmark} />
-
-          {/* Above-the-Fold Live Google Maps Places API (New) Grounding Strip */}
-          {livePlacesById[selectedLandmark.id] && (
-            <div
-              className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
-              data-testid="above-fold-google-maps-strip"
-            >
-              <div className="flex flex-wrap items-center gap-2 text-slate-300">
-                <span className="text-emerald-400 font-semibold">
-                  ● Live Google Places API (New) Grounded:
-                </span>
-                <span className="text-sky-300">
-                  {livePlacesById[selectedLandmark.id].formattedAddress}
-                </span>
-                {livePlacesById[selectedLandmark.id].placeId && (
-                  <>
-                    <span aria-hidden="true" className="text-slate-600">·</span>
-                    <span className="text-slate-400">
-                      Place ID: {livePlacesById[selectedLandmark.id].placeId}
-                    </span>
-                  </>
-                )}
-                {livePlacesById[selectedLandmark.id].editorialSummary && (
-                  <>
-                    <span aria-hidden="true" className="text-slate-600">·</span>
-                    <span className="text-slate-200 font-sans">
-                      “{livePlacesById[selectedLandmark.id].editorialSummary}”
-                    </span>
-                  </>
-                )}
-              </div>
-              {livePlacesById[selectedLandmark.id].googleMapsURI && (
-                <a
-                  href={livePlacesById[selectedLandmark.id].googleMapsURI}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-amber-400 hover:underline flex items-center gap-1 shrink-0"
+              {/* Web Vibration API Tactile Haptic Feedback Telemetry Strip */}
+              {lastHapticPulse && (
+                <div
+                  className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                  data-testid="active-haptic-pulse-indicator"
                 >
-                  <span>Open in Google Maps</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                  <div className="flex flex-wrap items-center gap-2 text-slate-300">
+                    <span
+                      className={`flex items-center gap-1.5 font-semibold ${
+                        hapticsEnabled ? 'text-amber-400' : 'text-slate-500'
+                      }`}
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      <span>
+                        {hapticsEnabled
+                          ? 'Web Vibration API Haptic Active:'
+                          : 'Web Vibration API Haptics Muted:'}
+                      </span>
+                    </span>
+                    <span
+                      className="text-white font-semibold"
+                      data-testid="haptic-pulse-label"
+                    >
+                      {lastHapticPulse.label}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span
+                      className="text-sky-300"
+                      data-testid="haptic-pulse-context"
+                    >
+                      {lastHapticPulse.contextTitle}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-amber-300"
+                      data-testid="haptic-pulse-pattern"
+                    >
+                      Pattern: [{lastHapticPulse.patternNotation}] ({lastHapticPulse.totalDurationMs}ms)
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      fireTourHaptic(
+                        'LANDMARK_ARRIVAL',
+                        selectedLandmark.shortTitle
+                      )
+                    }
+                    disabled={!hapticsEnabled}
+                    data-testid="test-haptic-pulse-btn"
+                    className="text-[11px] font-mono text-amber-400 hover:text-amber-300 disabled:text-slate-600 underline cursor-pointer shrink-0"
+                  >
+                    Test Tactile Pulse
+                  </button>
+                </div>
               )}
-            </div>
-          )}
-        </section>
+
+              {/* Dynamic District Ambient Soundscape (Web Audio API) */}
+              <DistrictAmbientSoundscape selectedLandmark={selectedLandmark} />
+
+              {/* Above-the-Fold Live Google Maps Places API (New) Grounding Strip */}
+              {livePlacesById[selectedLandmark.id] && (
+                <div
+                  className="pt-2.5 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                  data-testid="above-fold-google-maps-strip"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-slate-300">
+                    <span className="text-emerald-400 font-semibold">
+                      ● Live Google Places API (New) Grounded:
+                    </span>
+                    <span className="text-sky-300">
+                      {livePlacesById[selectedLandmark.id].formattedAddress}
+                    </span>
+                    {livePlacesById[selectedLandmark.id].placeId && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">·</span>
+                        <span className="text-slate-400">
+                          Place ID: {livePlacesById[selectedLandmark.id].placeId}
+                        </span>
+                      </>
+                    )}
+                    {livePlacesById[selectedLandmark.id].editorialSummary && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">·</span>
+                        <span className="text-slate-200 font-sans">
+                          “{livePlacesById[selectedLandmark.id].editorialSummary}”
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {livePlacesById[selectedLandmark.id].googleMapsURI && (
+                    <a
+                      href={livePlacesById[selectedLandmark.id].googleMapsURI}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-amber-400 hover:underline flex items-center gap-1 shrink-0"
+                    >
+                      <span>Open in Google Maps</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
 
         {/* SECTION 1: 3D & AR LANDMARK TOUR + SPLIT WALKING MAP */}
         {activeSection === 'TOUR_3D' && (
@@ -1601,13 +1787,26 @@ export default function App() {
               offlineMode={offlineMode}
               liveLocationsById={liveLocationsById}
               walkerPosition={walkerPosition}
+              arShareModalOpen={arShareModalOpen}
+              onChangeArShareModalOpen={setArShareModalOpen}
+              liveLocationModalOpen={liveLocationModalOpen}
+              onChangeLiveLocationModalOpen={setLiveLocationModalOpen}
+              visibilityPanelOpen={visibilityPanelOpen}
+              onChangeVisibilityPanelOpen={setVisibilityPanelOpen}
+              arWaypointsEnabled={arWaypointsEnabled}
+              onChangeArWaypointsEnabled={setArWaypointsEnabled}
+              magnifierActive={magnifierActive}
+              onChangeMagnifierActive={setMagnifierActive}
+              cleanMode={cleanMode}
+              onChangeCleanMode={setCleanMode}
+              gyroCompassVisible={gyroCompassVisible}
             />
 
             {/* Landmark Details Spotlight: Historical Profile, Arrival Quiz, D3 Climate Best-Time Chart & 30s Highlight Reel */}
             <section
               aria-label="Selected Landmark Details, Climate Averages and Highlight Reel"
               data-testid="landmark-details-spotlight"
-              className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-6"
+              className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 space-y-6"
             >
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-5">
                 <div className="space-y-1.5 max-w-3xl">
@@ -1656,6 +1855,8 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              <LandmarkWeatherForecast landmark={selectedLandmark} />
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
                 <div className="xl:col-span-7">
@@ -2048,14 +2249,14 @@ export default function App() {
                             : 'bg-slate-900/70 border-slate-800'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="text-xs font-mono text-amber-400">
                             Leg 0{lm.walkingOrder} · {lm.districtName} · {dist}m from you
                             {typeof livePlace?.rating === 'number'
                               ? ` · ★ ${livePlace.rating.toFixed(1)} (${livePlace.userRatingCount?.toLocaleString()})`
                               : ''}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() => handleNarrateLandmarkHistory(lm)}
@@ -2245,10 +2446,10 @@ export default function App() {
         }}
       />
 
-      {/* Mobile Ergonomic Bottom Tab Bar (Visible on Mobile Viewports) */}
+      {/* Mobile & Tablet Ergonomic Bottom Tab Bar (Visible < lg Viewports) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 border-t border-slate-800 grid grid-cols-4 items-center h-16"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 border-t border-slate-800 grid grid-cols-4 items-center h-16"
       >
         <button
           type="button"

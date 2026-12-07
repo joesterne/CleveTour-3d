@@ -42,6 +42,11 @@ import {
   latLngToWebMercatorTile,
   projectGeoPointToDistrictSnapshotSvg,
   buildOfflineDistrictSnapshot,
+  buildARBreadcrumbTrail,
+  projectWaypointToViewportBounds,
+  getClevelandSeasonFromDate,
+  buildLandmark3DayWeatherForecast,
+  summarizeUiModalStates,
 } from './tourLogic';
 import {
   CLEVELAND_LANDMARKS,
@@ -875,6 +880,172 @@ test('buildOfflineDistrictSnapshot builds stored-tile static snapshot per distri
     'Expected Hope Memorial Bridge geometry in Ohio City snapshot'
   );
 });
+
+test('buildARBreadcrumbTrail interpolates 3D & geo waypoints toward next walking landmark including stop wrap-around', () => {
+  const trailFromTt = buildARBreadcrumbTrail({
+    currentLandmark: CLEVELAND_LANDMARKS[0], // Stop 01 Terminal Tower
+    landmarks: CLEVELAND_LANDMARKS,
+    stepCount: 4,
+  });
+
+  assert.equal(trailFromTt.fromLandmarkId, 'terminal-tower');
+  assert.equal(trailFromTt.toLandmark.id, 'the-arcade');
+  assert.equal(trailFromTt.cardinal, 'NE');
+  assert.ok(trailFromTt.distanceMeters > 250 && trailFromTt.distanceMeters < 450);
+  assert.equal(trailFromTt.waypoints.length, 4);
+
+  // Waypoints advance monotonically from Stop 01 (0,0,0) toward Stop 02 (24,0,-10)
+  assert.deepEqual(trailFromTt.waypoints[0].scenePosition3D[0], 6);
+  assert.deepEqual(trailFromTt.waypoints[1].scenePosition3D[0], 12);
+  assert.deepEqual(trailFromTt.waypoints[2].scenePosition3D[0], 18);
+  assert.deepEqual(trailFromTt.waypoints[3].scenePosition3D[0], 24);
+  assert.equal(trailFromTt.waypoints[3].isDestination, true);
+  assert.equal(trailFromTt.waypoints[3].distanceRemainingMeters, 0);
+  assert.ok(trailFromTt.waypoints[0].distanceRemainingMeters > trailFromTt.waypoints[2].distanceRemainingMeters);
+  assert.ok(trailFromTt.waypoints[3].label.includes('Stop 02'));
+
+  // Final stop (West Side Market) wraps cleanly back to Stop 01 (Terminal Tower)
+  const wrapTrail = buildARBreadcrumbTrail({
+    currentLandmark: CLEVELAND_LANDMARKS[5],
+    landmarks: CLEVELAND_LANDMARKS,
+    stepCount: 3,
+  });
+  assert.equal(wrapTrail.toLandmark.id, 'terminal-tower');
+  assert.equal(wrapTrail.waypoints.length, 3);
+  assert.equal(wrapTrail.waypoints[2].isDestination, true);
+});
+
+test('projectWaypointToViewportBounds keeps on-screen targets exact and clamps off-screen or behind-camera waypoints cleanly', () => {
+  const onScreen = projectWaypointToViewportBounds({
+    ndcX: 0.1,
+    ndcY: 0.0,
+    inFront: true,
+    width: 1000,
+    height: 600,
+  });
+  assert.equal(onScreen.isOnScreen, true);
+  assert.equal(onScreen.isBehindCamera, false);
+  assert.equal(onScreen.x, 550);
+  assert.equal(onScreen.y, 300);
+
+  const offRight = projectWaypointToViewportBounds({
+    ndcX: 1.8,
+    ndcY: 0.0,
+    inFront: true,
+    width: 1000,
+    height: 600,
+    marginX: 100,
+  });
+  assert.equal(offRight.isOnScreen, false);
+  assert.equal(offRight.isBehindCamera, false);
+  assert.equal(offRight.x, 900);
+  assert.equal(offRight.arrowRotationDeg, 90);
+
+  const behindLeft = projectWaypointToViewportBounds({
+    ndcX: 0.8,
+    ndcY: 0.0,
+    inFront: false,
+    width: 1000,
+    height: 600,
+    marginX: 100,
+  });
+  assert.equal(behindLeft.isOnScreen, false);
+  assert.equal(behindLeft.isBehindCamera, true);
+  assert.equal(behindLeft.x, 100);
+  assert.equal(behindLeft.arrowRotationDeg, -90);
+});
+
+test('getClevelandSeasonFromDate maps calendar months to Cleveland meteorological seasons', () => {
+  assert.equal(getClevelandSeasonFromDate(new Date('2026-01-15T12:00:00')), 'WINTER');
+  assert.equal(getClevelandSeasonFromDate(new Date('2026-04-15T12:00:00')), 'SPRING');
+  assert.equal(getClevelandSeasonFromDate(new Date('2026-07-15T12:00:00')), 'SUMMER');
+  assert.equal(getClevelandSeasonFromDate(new Date('2026-10-15T12:00:00')), 'AUTUMN');
+  assert.equal(getClevelandSeasonFromDate(new Date('2026-12-07T12:00:00')), 'WINTER');
+});
+
+test('buildLandmark3DayWeatherForecast generates deterministic 3-day high/low outlook grounded in Cleveland climate and landmark micro-climate', () => {
+  const terminalTower = CLEVELAND_LANDMARKS.find((l) => l.id === 'terminal-tower')!;
+  const rockHall = CLEVELAND_LANDMARKS.find((l) => l.id === 'rock-hall')!;
+  const refDate = new Date('2026-10-14T10:00:00');
+
+  const dtForecast = buildLandmark3DayWeatherForecast(terminalTower, {
+    referenceDate: refDate,
+  });
+  const lakeForecast = buildLandmark3DayWeatherForecast(rockHall, {
+    referenceDate: refDate,
+  });
+
+  assert.equal(dtForecast.landmarkId, 'terminal-tower');
+  assert.equal(dtForecast.season, 'AUTUMN');
+  assert.equal(dtForecast.days.length, 3);
+  assert.equal(dtForecast.days[0].dayLabel, 'Today');
+  assert.equal(dtForecast.days[1].dayLabel, 'Tomorrow');
+  assert.equal(dtForecast.days[2].dayLabel, 'Fri');
+
+  for (const day of dtForecast.days) {
+    assert.ok(day.highTempF > day.lowTempF, `Expected high (${day.highTempF}) > low (${day.lowTempF})`);
+    assert.ok(day.precipitationProbabilityPercent >= 5 && day.precipitationProbabilityPercent <= 80);
+    assert.ok(day.windSpeedMph >= 4);
+    assert.ok(day.condition.label.length > 0);
+  }
+
+  // Lakefront Rock & Roll Hall of Fame carries stronger winds & lakefront micro-climate label
+  assert.ok(lakeForecast.microClimateLabel.includes('Lake Erie'));
+  assert.ok(
+    lakeForecast.days[0].windSpeedMph > dtForecast.days[0].windSpeedMph,
+    `Expected lakefront wind (${lakeForecast.days[0].windSpeedMph}) > downtown wind (${dtForecast.days[0].windSpeedMph})`
+  );
+
+  // Summer vs Winter temperature contrast for the same landmark
+  const summerForecast = buildLandmark3DayWeatherForecast(terminalTower, {
+    season: 'SUMMER',
+    referenceDate: new Date('2026-07-10T10:00:00'),
+  });
+  const winterForecast = buildLandmark3DayWeatherForecast(terminalTower, {
+    season: 'WINTER',
+    referenceDate: new Date('2026-01-10T10:00:00'),
+  });
+  assert.ok(summerForecast.days[0].highTempF >= winterForecast.days[0].highTempF + 35);
+});
+
+test('summarizeUiModalStates counts open UI modals and active overlays accurately', () => {
+  const closed = summarizeUiModalStates({
+    walkTelemetryModalOpen: false,
+    quizModalOpen: false,
+    arShareModalOpen: false,
+    liveLocationModalOpen: false,
+    factDialogOpen: false,
+    modelVisibilityDrawerOpen: false,
+    arLensActive: true,
+    arWaypointsEnabled: true,
+    gyroCompassVisible: true,
+    magnifierActive: false,
+    cleanMode: false,
+  });
+  assert.equal(closed.activeModalCount, 0);
+  assert.equal(closed.hasAnyOpenModal, false);
+  assert.equal(closed.activeOverlayCount, 3);
+
+  const openAndClean = summarizeUiModalStates({
+    walkTelemetryModalOpen: true,
+    quizModalOpen: true,
+    arShareModalOpen: true,
+    liveLocationModalOpen: false,
+    factDialogOpen: true,
+    modelVisibilityDrawerOpen: false,
+    arLensActive: true,
+    arWaypointsEnabled: true,
+    gyroCompassVisible: true,
+    magnifierActive: true,
+    cleanMode: true,
+  });
+  assert.equal(openAndClean.activeModalCount, 4);
+  assert.equal(openAndClean.hasAnyOpenModal, true);
+  assert.equal(openAndClean.activeOverlayCount, 0);
+});
+
+
+
 
 
 

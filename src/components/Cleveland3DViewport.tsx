@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -18,9 +18,12 @@ import {
   SANDSTONE_TEXTURE_PATH,
 } from '../data/clevelandLandmarks';
 import {
+  ARBreadcrumbNode,
   GeoPoint,
   GyroOrientationInput,
   TemporaryLiveLocationShareLink,
+  ViewportWaypointProjection,
+  buildARBreadcrumbTrail,
   buildARDiscoverySharePayload,
   buildGoogle3DCameraPreset,
   buildGoogle3DWalkingCorridorCoordinates,
@@ -32,8 +35,10 @@ import {
   countVisibleLandmarkModels,
   createDefaultModelVisibility,
   filterARFactsByEra,
+  projectWaypointToViewportBounds,
 } from '../utils/tourLogic';
 import {
+  ArrowUp,
   Camera,
   Check,
   ChevronDown,
@@ -53,6 +58,7 @@ import {
   Navigation,
   Radio,
   RotateCcw,
+  Route,
   Share2,
   Sparkles,
   Volume2,
@@ -67,6 +73,11 @@ interface ProjectedFactNode {
   x: number;
   y: number;
   visible: boolean;
+}
+
+interface ProjectedBreadcrumbNode {
+  node: ARBreadcrumbNode;
+  projection: ViewportWaypointProjection;
 }
 
 interface Cleveland3DViewportProps {
@@ -90,6 +101,19 @@ interface Cleveland3DViewportProps {
   offlineMode?: boolean;
   liveLocationsById?: Record<string, GeoPoint | undefined>;
   walkerPosition?: GeoPoint;
+  arShareModalOpen?: boolean;
+  onChangeArShareModalOpen?: (open: boolean) => void;
+  liveLocationModalOpen?: boolean;
+  onChangeLiveLocationModalOpen?: (open: boolean) => void;
+  visibilityPanelOpen?: boolean;
+  onChangeVisibilityPanelOpen?: (open: boolean) => void;
+  arWaypointsEnabled?: boolean;
+  onChangeArWaypointsEnabled?: (enabled: boolean) => void;
+  magnifierActive?: boolean;
+  onChangeMagnifierActive?: (active: boolean) => void;
+  cleanMode?: boolean;
+  onChangeCleanMode?: (clean: boolean) => void;
+  gyroCompassVisible?: boolean;
 }
 
 const hasWebGL2Support = (() => {
@@ -234,18 +258,45 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   offlineMode = false,
   liveLocationsById,
   walkerPosition,
+  arShareModalOpen: arShareModalOpenProp,
+  onChangeArShareModalOpen,
+  liveLocationModalOpen: liveLocationModalOpenProp,
+  onChangeLiveLocationModalOpen,
+  visibilityPanelOpen: visibilityPanelOpenProp,
+  onChangeVisibilityPanelOpen,
+  arWaypointsEnabled: arWaypointsEnabledProp,
+  onChangeArWaypointsEnabled,
+  magnifierActive: magnifierActiveProp,
+  onChangeMagnifierActive,
+  cleanMode: cleanModeProp,
+  onChangeCleanMode,
+  gyroCompassVisible = true,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const map3DRef = useRef<Map3DRef | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
-  const [cleanMode, setCleanMode] = useState(false);
+  const [internalCleanMode, setInternalCleanMode] = useState(false);
+  const cleanMode = cleanModeProp ?? internalCleanMode;
+  const cleanModeRef = useRef(cleanMode);
+  cleanModeRef.current = cleanMode;
+  const setCleanMode = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved =
+        typeof next === 'function' ? next(cleanModeRef.current) : next;
+      setInternalCleanMode(resolved);
+      onChangeCleanMode?.(resolved);
+    },
+    [onChangeCleanMode]
+  );
+
   const [flashlightActive, setFlashlightActive] = useState(false);
   const [flashlightPointer, setFlashlightPointer] = useState<{ x: number; y: number }>({
     x: 50,
     y: 46,
   });
-  const [magnifierActive, setMagnifierActive] = useState(false);
+  const [internalMagnifierActive, setInternalMagnifierActive] = useState(false);
+  const magnifierActive = magnifierActiveProp ?? internalMagnifierActive;
   const [magnifierPos, setMagnifierPos] = useState<{ x: number; y: number }>({
     x: 50,
     y: 44,
@@ -254,6 +305,15 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const magnifierCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const magnifierActiveRef = useRef<boolean>(false);
   magnifierActiveRef.current = magnifierActive;
+  const setMagnifierActive = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved =
+        typeof next === 'function' ? next(magnifierActiveRef.current) : next;
+      setInternalMagnifierActive(resolved);
+      onChangeMagnifierActive?.(resolved);
+    },
+    [onChangeMagnifierActive]
+  );
   const magnifierPosRef = useRef<{ x: number; y: number }>(magnifierPos);
   magnifierPosRef.current = magnifierPos;
   const magnifierZoomRef = useRef<number>(magnifierZoom);
@@ -264,13 +324,42 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [audioSpeaking, setAudioSpeaking] = useState(false);
   const [projectedNodes, setProjectedNodes] = useState<ProjectedFactNode[]>([]);
+  const [projectedBreadcrumbs, setProjectedBreadcrumbs] = useState<ProjectedBreadcrumbNode[]>([]);
+  const [internalArWaypointsEnabled, setInternalArWaypointsEnabled] =
+    useState<boolean>(true);
+  const arWaypointsEnabled = arWaypointsEnabledProp ?? internalArWaypointsEnabled;
+  const arWaypointsEnabledRef = useRef(arWaypointsEnabled);
+  arWaypointsEnabledRef.current = arWaypointsEnabled;
+  const setArWaypointsEnabled = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved =
+        typeof next === 'function' ? next(arWaypointsEnabledRef.current) : next;
+      setInternalArWaypointsEnabled(resolved);
+      onChangeArWaypointsEnabled?.(resolved);
+    },
+    [onChangeArWaypointsEnabled]
+  );
   const [finishMode, setFinishMode] = useState<'REALISTIC' | 'ARCHITECTURAL_CLAY' | 'BLUEPRINT'>('REALISTIC');
 
   // Per-Model 3D Visibility Toggles (all 6 landmarks + walking trail + skyline trees)
   const [modelVisibility, setModelVisibility] = useState<Record<string, boolean>>(() =>
     createDefaultModelVisibility(landmarks)
   );
-  const [visibilityPanelOpen, setVisibilityPanelOpen] = useState<boolean>(false);
+  const [internalVisibilityPanelOpen, setInternalVisibilityPanelOpen] =
+    useState<boolean>(false);
+  const visibilityPanelOpen =
+    visibilityPanelOpenProp ?? internalVisibilityPanelOpen;
+  const visibilityPanelOpenRef = useRef(visibilityPanelOpen);
+  visibilityPanelOpenRef.current = visibilityPanelOpen;
+  const setVisibilityPanelOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved =
+        typeof next === 'function' ? next(visibilityPanelOpenRef.current) : next;
+      setInternalVisibilityPanelOpen(resolved);
+      onChangeVisibilityPanelOpen?.(resolved);
+    },
+    [onChangeVisibilityPanelOpen]
+  );
   const visibilityCounts = countVisibleLandmarkModels(landmarks, modelVisibility);
   const modelVisibilityRef = useRef<Record<string, boolean>>(modelVisibility);
   modelVisibilityRef.current = modelVisibility;
@@ -313,8 +402,16 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   );
 
   // Store latest props in refs so WebGL scene never tears down on HUD state updates
+  const landmarksRef = useRef(landmarks);
+  landmarksRef.current = landmarks;
   const selectedLandmarkRef = useRef(selectedLandmark);
   selectedLandmarkRef.current = selectedLandmark;
+  const selectedFactRef = useRef(selectedFact);
+  selectedFactRef.current = selectedFact;
+  const walkerPositionRef = useRef(walkerPosition);
+  walkerPositionRef.current = walkerPosition;
+  const liveLocationsByIdRef = useRef(liveLocationsById);
+  liveLocationsByIdRef.current = liveLocationsById;
   const arLensRef = useRef(arLensActive);
   arLensRef.current = arLensActive;
   const eraMaxYearRef = useRef(eraMaxYear);
@@ -340,10 +437,24 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const requestRenderRef = useRef<() => void>(() => {});
   const applyFinishModeRef = useRef<(mode: 'REALISTIC' | 'ARCHITECTURAL_CLAY' | 'BLUEPRINT') => void>(() => {});
   const applyFlashlightModeRef = useRef<(active: boolean) => void>(() => {});
+  const syncArBreadcrumbsRef = useRef<() => void>(() => {});
   const captureViewportSnapshotRef = useRef<() => string | null>(() => null);
 
   // Direct AR Overlay Social Share State
-  const [arShareOverlayOpen, setArShareOverlayOpen] = useState<boolean>(false);
+  const [internalArShareOverlayOpen, setInternalArShareOverlayOpen] =
+    useState<boolean>(false);
+  const arShareOverlayOpen = arShareModalOpenProp ?? internalArShareOverlayOpen;
+  const arShareOverlayOpenRef = useRef(arShareOverlayOpen);
+  arShareOverlayOpenRef.current = arShareOverlayOpen;
+  const setArShareOverlayOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved =
+        typeof next === 'function' ? next(arShareOverlayOpenRef.current) : next;
+      setInternalArShareOverlayOpen(resolved);
+      onChangeArShareModalOpen?.(resolved);
+    },
+    [onChangeArShareModalOpen]
+  );
   const [arShareTargetFact, setArShareTargetFact] =
     useState<ARHistoricalFact | null>(null);
   const [capturedViewDataUrl, setCapturedViewDataUrl] = useState<string | null>(
@@ -355,8 +466,21 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   );
 
   // Temporary Live Location Share Link State
-  const [liveLocationModalOpen, setLiveLocationModalOpen] =
+  const [internalLiveLocationModalOpen, setInternalLiveLocationModalOpen] =
     useState<boolean>(false);
+  const liveLocationModalOpen =
+    liveLocationModalOpenProp ?? internalLiveLocationModalOpen;
+  const liveLocationModalOpenRef = useRef(liveLocationModalOpen);
+  liveLocationModalOpenRef.current = liveLocationModalOpen;
+  const setLiveLocationModalOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved =
+        typeof next === 'function' ? next(liveLocationModalOpenRef.current) : next;
+      setInternalLiveLocationModalOpen(resolved);
+      onChangeLiveLocationModalOpen?.(resolved);
+    },
+    [onChangeLiveLocationModalOpen]
+  );
   const [liveLocationTtlMinutes, setLiveLocationTtlMinutes] = useState<
     15 | 30 | 60
   >(30);
@@ -393,6 +517,14 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     landmarks,
     gyro: gyroOrientation,
     liveLocationsById,
+  });
+
+  const arBreadcrumbTrail = buildARBreadcrumbTrail({
+    currentLandmark: selectedLandmark,
+    landmarks,
+    walkerPosition: walkerPosition || selectedLandmark.tourAnchor,
+    liveLocationsById,
+    stepCount: 4,
   });
 
   // Fly Google Maps 3D camera smoothly when selectedLandmark changes
@@ -721,23 +853,69 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       setLiveLocationStatusMessage(null);
       setLiveLocationModalOpen(true);
     },
-    [liveLocationTtlMinutes, walkerPosition, selectedLandmark]
+    [liveLocationTtlMinutes, walkerPosition, selectedLandmark, setLiveLocationModalOpen]
   );
 
+  // Sync external hamburger-menu triggers for Share AR View & Live Location modals
+  const prevArShareModalPropRef = useRef<boolean>(false);
+  useEffect(() => {
+    const openedNow = Boolean(arShareModalOpenProp) && !prevArShareModalPropRef.current;
+    prevArShareModalPropRef.current = Boolean(arShareModalOpenProp);
+    if (openedNow) {
+      const snap = captureViewportSnapshotRef.current();
+      setCapturedViewDataUrl(snap || selectedLandmark.heroImage);
+      setArShareTargetFact(selectedFact || selectedLandmark.arFacts[0] || null);
+      setShareCopied(false);
+      setShareStatusMessage(null);
+    }
+  }, [arShareModalOpenProp, selectedLandmark, selectedFact]);
+
+  const activeLiveLocationShareLink = useMemo(() => {
+    if (
+      liveLocationShareLink &&
+      liveLocationShareLink.landmarkId === selectedLandmark.id &&
+      liveLocationShareLink.ttlMinutes === liveLocationTtlMinutes
+    ) {
+      return liveLocationShareLink;
+    }
+    if (!liveLocationModalOpen) return null;
+    const coords = walkerPosition || selectedLandmark.tourAnchor;
+    const baseUrl =
+      typeof window !== 'undefined' && window.location?.origin
+        ? `${window.location.origin}${window.location.pathname || '/'}`
+        : 'https://clevetour3d.app/';
+
+    return buildTemporaryLiveLocationShareLink({
+      landmarkId: selectedLandmark.id,
+      landmarkTitle: selectedLandmark.shortTitle,
+      walkerPosition: coords,
+      baseUrl,
+      ttlMinutes: liveLocationTtlMinutes,
+    });
+  }, [
+    liveLocationShareLink,
+    liveLocationModalOpen,
+    liveLocationTtlMinutes,
+    walkerPosition,
+    selectedLandmark.id,
+    selectedLandmark.shortTitle,
+    selectedLandmark.tourAnchor,
+  ]);
+
   const handleCopyLiveLocationLink = useCallback(async () => {
-    if (!liveLocationShareLink) return;
+    if (!activeLiveLocationShareLink) return;
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(liveLocationShareLink.url);
+        await navigator.clipboard.writeText(activeLiveLocationShareLink.url);
       }
     } catch {
       // Fallback when clipboard permissions are restricted
     }
     setLiveLocationCopied(true);
     setLiveLocationStatusMessage(
-      `Temporary live location link copied (expires in ${liveLocationShareLink.ttlMinutes} min)!`
+      `Temporary live location link copied (expires in ${activeLiveLocationShareLink.ttlMinutes} min)!`
     );
-  }, [liveLocationShareLink]);
+  }, [activeLiveLocationShareLink]);
 
   // Audio narration helper
   const toggleNarration = useCallback((landmark: LandmarkBlueprint, fact: ARHistoricalFact | null) => {
@@ -915,8 +1093,19 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
   useEffect(() => {
     applyModelVisibilityRef.current(modelVisibility);
+    syncArBreadcrumbsRef.current();
     requestRenderRef.current();
-  }, [modelVisibility]);
+  }, [
+    selectedLandmark,
+    selectedFact,
+    landmarks,
+    arLensActive,
+    arWaypointsEnabled,
+    cleanMode,
+    modelVisibility,
+    walkerPosition,
+    liveLocationsById,
+  ]);
 
   const handleToggleModelVisibility = useCallback((modelId: string) => {
     setModelVisibility((prev) => ({
@@ -940,9 +1129,28 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     [landmarks]
   );
 
-  // Keyboard shortcuts: 'h' toggles bottom dock, 'c' toggles clean mode, 'Escape' exits clean mode
+  // Keyboard shortcuts: 'Escape' closes active modal/dialog/clean mode, 'h' toggles bottom dock, 'c' toggles clean mode
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (liveLocationModalOpenRef.current) {
+          e.preventDefault();
+          setLiveLocationModalOpen(false);
+        } else if (arShareOverlayOpenRef.current) {
+          e.preventDefault();
+          setArShareOverlayOpen(false);
+        } else if (visibilityPanelOpenRef.current) {
+          e.preventDefault();
+          setVisibilityPanelOpen(false);
+        } else if (selectedFactRef.current) {
+          e.preventDefault();
+          onSelectFactRef.current(null);
+        } else if (cleanModeRef.current) {
+          e.preventDefault();
+          setCleanMode(false);
+        }
+        return;
+      }
       if (
         document.activeElement?.tagName === 'INPUT' ||
         document.activeElement?.tagName === 'TEXTAREA'
@@ -954,8 +1162,6 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         setDockCollapsed((prev) => !prev);
       } else if (lower === 'c') {
         setCleanMode((prev) => !prev);
-      } else if (e.key === 'Escape') {
-        setCleanMode(false);
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -1659,6 +1865,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       });
       trailMesh.visible = vis['walking-trail'] !== false;
       treeInstanced.visible = vis['city-trees'] !== false;
+      arAnchorsGroup.visible = arLensRef.current && !cleanModeRef.current;
       arAnchorsGroup.children.forEach((child) => {
         const lid = child.userData?.landmarkId as string | undefined;
         if (lid) {
@@ -1667,6 +1874,115 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       });
     };
     applyModelVisibilityRef.current(modelVisibilityRef.current);
+
+    // -------------------------------------------------------------------------
+    // 3D AR Next-Landmark Breadcrumb Waypoint Trail
+    // -------------------------------------------------------------------------
+    const arBreadcrumbGroup = new THREE.Group();
+    scene.add(arBreadcrumbGroup);
+
+    const breadcrumbChevronGeo = new THREE.ConeGeometry(0.46, 1.15, 4);
+    breadcrumbChevronGeo.rotateX(Math.PI / 2);
+    const breadcrumbChevronMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 1.25,
+      roughness: 0.2,
+    });
+    const breadcrumbHaloGeo = new THREE.RingGeometry(0.55, 0.78, 20);
+    breadcrumbHaloGeo.rotateX(-Math.PI / 2);
+    const breadcrumbHaloMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const destBeaconGeo = new THREE.OctahedronGeometry(0.72, 0);
+    const destBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x059669,
+      emissiveIntensity: 1.35,
+      roughness: 0.18,
+    });
+    const breadcrumbLineMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.78,
+    });
+
+    const syncArBreadcrumbs = () => {
+      while (arBreadcrumbGroup.children.length > 0) {
+        const child = arBreadcrumbGroup.children[0];
+        arBreadcrumbGroup.remove(child);
+        if (child instanceof THREE.Line) {
+          child.geometry.dispose();
+        }
+      }
+
+      if (
+        cleanModeRef.current ||
+        !arWaypointsEnabledRef.current ||
+        modelVisibilityRef.current['walking-trail'] === false
+      ) {
+        arBreadcrumbGroup.visible = false;
+        return;
+      }
+
+      arBreadcrumbGroup.visible = true;
+      const activeLm = selectedLandmarkRef.current;
+      const trail = buildARBreadcrumbTrail({
+        currentLandmark: activeLm,
+        landmarks: landmarksRef.current,
+        walkerPosition: walkerPositionRef.current || activeLm.tourAnchor,
+        liveLocationsById: liveLocationsByIdRef.current,
+        stepCount: 4,
+      });
+
+      const [sx, sy, sz] = activeLm.scenePosition3D;
+      const [ex, ey, ez] = trail.toLandmark.scenePosition3D;
+      const linePoints = [
+        new THREE.Vector3(sx, sy + 2.2, sz),
+        ...trail.waypoints.map(
+          (wp) =>
+            new THREE.Vector3(
+              wp.scenePosition3D[0],
+              wp.scenePosition3D[1],
+              wp.scenePosition3D[2]
+            )
+        ),
+      ];
+      const pathGeo = new THREE.BufferGeometry().setFromPoints(linePoints);
+      arBreadcrumbGroup.add(new THREE.Line(pathGeo, breadcrumbLineMat));
+
+      const destTarget = new THREE.Vector3(ex, ey + 2.5, ez);
+      trail.waypoints.forEach((wp) => {
+        if (wp.isDestination) {
+          const beacon = new THREE.Mesh(destBeaconGeo, destBeaconMat);
+          beacon.position.set(...wp.scenePosition3D);
+          beacon.userData = { waypointLandmarkId: trail.toLandmark.id };
+          arBreadcrumbGroup.add(beacon);
+
+          const pillarPts = [
+            new THREE.Vector3(ex, Math.max(0.2, ey), ez),
+            new THREE.Vector3(...wp.scenePosition3D),
+          ];
+          const pillarGeo = new THREE.BufferGeometry().setFromPoints(pillarPts);
+          arBreadcrumbGroup.add(new THREE.Line(pillarGeo, breadcrumbLineMat));
+        } else {
+          const chevron = new THREE.Mesh(breadcrumbChevronGeo, breadcrumbChevronMat);
+          chevron.position.set(...wp.scenePosition3D);
+          chevron.lookAt(destTarget.x, wp.scenePosition3D[1], destTarget.z);
+          arBreadcrumbGroup.add(chevron);
+
+          const halo = new THREE.Mesh(breadcrumbHaloGeo, breadcrumbHaloMat);
+          halo.position.set(wp.scenePosition3D[0], 0.25, wp.scenePosition3D[2]);
+          arBreadcrumbGroup.add(halo);
+        }
+      });
+    };
+
+    syncArBreadcrumbsRef.current = syncArBreadcrumbs;
+    syncArBreadcrumbs();
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1679,42 +1995,110 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
 
-    // Project active landmark's AR fact nodes into 2D screen coordinates
+    // Project active landmark's AR fact nodes & next-landmark AR breadcrumb waypoints into 2D screen coordinates
     const updateProjectedFactOverlay = () => {
       const activeLm = selectedLandmarkRef.current;
-      if (modelVisibilityRef.current[activeLm.id] === false) {
-        setProjectedNodes([]);
-        return;
-      }
-      const visibleFacts = filterARFactsByEra(
-        activeLm.arFacts,
-        eraMaxYearRef.current,
-        factCategoryRef.current
-      );
-
       const cWidth = renderer.domElement.clientWidth || width;
       const cHeight = renderer.domElement.clientHeight || height;
       camera.getWorldDirection(_camDir);
 
-      const nextNodes: ProjectedFactNode[] = visibleFacts.map((fact) => {
-        _projVec.set(fact.arOffset3D[0], fact.arOffset3D[1], fact.arOffset3D[2]);
-        _toPin.copy(_projVec).sub(camera.position).normalize();
-        const inFront = _camDir.dot(_toPin) > 0.15;
-        _projVec.project(camera);
+      if (
+        cleanModeRef.current ||
+        !arLensRef.current ||
+        modelVisibilityRef.current[activeLm.id] === false
+      ) {
+        setProjectedNodes([]);
+      } else {
+        const visibleFacts = filterARFactsByEra(
+          activeLm.arFacts,
+          eraMaxYearRef.current,
+          factCategoryRef.current
+        );
 
-        const sx = (_projVec.x * 0.5 + 0.5) * cWidth;
-        const sy = (-(_projVec.y * 0.5) + 0.5) * cHeight;
-        const insideBounds = sx > 20 && sx < cWidth - 20 && sy > 20 && sy < cHeight - 20;
+        const nextNodes: ProjectedFactNode[] = visibleFacts.map((fact) => {
+          _projVec.set(fact.arOffset3D[0], fact.arOffset3D[1], fact.arOffset3D[2]);
+          _toPin.copy(_projVec).sub(camera.position).normalize();
+          const inFront = _camDir.dot(_toPin) > 0.15;
+          _projVec.project(camera);
 
-        return {
-          fact,
-          x: Math.round(sx),
-          y: Math.round(sy),
-          visible: inFront && insideBounds,
-        };
+          const sx = (_projVec.x * 0.5 + 0.5) * cWidth;
+          const sy = (-(_projVec.y * 0.5) + 0.5) * cHeight;
+          const insideBounds = sx > 20 && sx < cWidth - 20 && sy > 20 && sy < cHeight - 20;
+
+          return {
+            fact,
+            x: Math.round(sx),
+            y: Math.round(sy),
+            visible: inFront && insideBounds,
+          };
+        });
+
+        setProjectedNodes(nextNodes);
+      }
+
+      if (
+        cleanModeRef.current ||
+        !arWaypointsEnabledRef.current ||
+        modelVisibilityRef.current['walking-trail'] === false
+      ) {
+        setProjectedBreadcrumbs([]);
+        return;
+      }
+
+      const trail = buildARBreadcrumbTrail({
+        currentLandmark: activeLm,
+        landmarks: landmarksRef.current,
+        walkerPosition: walkerPositionRef.current || activeLm.tourAnchor,
+        liveLocationsById: liveLocationsByIdRef.current,
+        stepCount: 4,
       });
 
-      setProjectedNodes(nextNodes);
+      const nextBreadcrumbs: ProjectedBreadcrumbNode[] = trail.waypoints.map((wp) => {
+        _projVec.set(
+          wp.scenePosition3D[0],
+          wp.scenePosition3D[1],
+          wp.scenePosition3D[2]
+        );
+        _toPin.copy(_projVec).sub(camera.position).normalize();
+        const inFront = _camDir.dot(_toPin) > 0.05;
+        _projVec.project(camera);
+
+        const projection = projectWaypointToViewportBounds({
+          ndcX: _projVec.x,
+          ndcY: _projVec.y,
+          inFront,
+          width: cWidth,
+          height: cHeight,
+          marginX: wp.isDestination ? 132 : 48,
+          marginYTop: wp.isDestination ? 168 : 118,
+          marginYBottom: wp.isDestination ? 202 : 172,
+        });
+
+        // On desktop, avoid overlapping corner HUD cards (top-left info, top-right compass/reticle,
+        // bottom-left gyro compass, and bottom-right selectedFact dialog)
+        if (wp.isDestination && cWidth >= 768) {
+          let nx = projection.x;
+          let ny = projection.y;
+          if (selectedFactRef.current && nx > cWidth - 495 && ny > cHeight - 435) {
+            nx = Math.min(nx, cWidth - 510);
+          }
+          if (nx < 405 && ny > cHeight - 400) {
+            nx = 415;
+          }
+          if (nx > cWidth - 490 && ny < 245) {
+            ny = 255;
+          }
+          if (nx < 530 && ny < 245) {
+            ny = 255;
+          }
+          projection.x = Math.round(nx);
+          projection.y = Math.round(ny);
+        }
+
+        return { node: wp, projection };
+      });
+
+      setProjectedBreadcrumbs(nextBreadcrumbs);
     };
 
     // On-demand render & software-WebGL safe pacing
@@ -1977,8 +2361,14 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       requestRender();
+      updateProjectedFactOverlay();
     };
     window.addEventListener('resize', handleResize);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => handleResize())
+        : null;
+    resizeObserver?.observe(mount);
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
@@ -1990,6 +2380,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      resizeObserver?.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost, false);
       controls.removeEventListener('start', handleControlStart);
       controls.removeEventListener('change', handleControlChange);
@@ -1997,6 +2388,13 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      breadcrumbChevronGeo.dispose();
+      breadcrumbChevronMat.dispose();
+      breadcrumbHaloGeo.dispose();
+      breadcrumbHaloMat.dispose();
+      destBeaconGeo.dispose();
+      destBeaconMat.dispose();
+      breadcrumbLineMat.dispose();
       controls.dispose();
       renderer.dispose();
     };
@@ -2012,7 +2410,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   return (
     <div className="space-y-3 md:space-y-0">
       <div
-        className="relative w-full h-[520px] sm:h-[560px] lg:h-[640px] bg-[#0c1526] rounded-2xl overflow-hidden border border-slate-800 select-none"
+        className="relative w-full h-[500px] sm:h-[580px] md:h-[680px] lg:h-[min(78vh,740px)] min-h-[480px] bg-[#0c1526] rounded-2xl overflow-hidden border border-slate-800 select-none"
         data-testid="cleveland-3d-viewport"
         onPointerMove={(e) => {
           if (!flashlightActive) return;
@@ -2064,7 +2462,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         )}
 
         {/* Movable Circular Architectural AR Magnifier Lens */}
-        {magnifierActive && (
+        {!cleanMode && magnifierActive && (
           <div
             role="region"
             aria-label={`Movable ${magnifierZoom.toFixed(1)}x architectural magnifier lens for ${selectedLandmark.shortTitle}`}
@@ -2128,7 +2526,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               left: `${magnifierPos.x}%`,
               top: `${magnifierPos.y}%`,
             }}
-            className="absolute z-[18] -translate-x-1/2 -translate-y-1/2 w-44 h-44 rounded-full border-2 border-sky-400/90 shadow-[0_14px_38px_rgba(0,0,0,0.72),0_0_0_2px_rgba(15,23,42,0.85)] bg-slate-950 overflow-hidden cursor-grab active:cursor-grabbing pointer-events-auto touch-none focus:outline-none focus:ring-2 focus:ring-amber-400"
+            className="absolute z-[18] -translate-x-1/2 -translate-y-1/2 w-32 h-32 sm:w-44 sm:h-44 rounded-full border-2 border-sky-400/90 shadow-[0_14px_38px_rgba(0,0,0,0.72),0_0_0_2px_rgba(15,23,42,0.85)] bg-slate-950 overflow-hidden cursor-grab active:cursor-grabbing pointer-events-auto touch-none focus:outline-none focus:ring-2 focus:ring-amber-400"
           >
             <canvas
               ref={magnifierCanvasRef}
@@ -2261,7 +2659,8 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                     })}
 
                   {/* 3D Spatial AR Historical Fact Markers Projected at Real Altitude around Active Landmark */}
-                  {arLensActive &&
+                  {!cleanMode &&
+                    arLensActive &&
                     modelVisibility[selectedLandmark.id] !== false &&
                     filteredArFacts.map((fact) => {
                       const geoPin = computeARFactGeoAltitudePoint(
@@ -2285,6 +2684,58 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                         />
                       );
                     })}
+
+                  {/* AR Breadcrumb Path & Next Landmark Waypoint Pins in Google Earth 3D */}
+                  {!cleanMode &&
+                    arWaypointsEnabled &&
+                    modelVisibility['walking-trail'] !== false && (
+                      <>
+                        <Polyline3D
+                          path={[
+                            {
+                              lat: (walkerPosition || selectedLandmark.tourAnchor).lat,
+                              lng: (walkerPosition || selectedLandmark.tourAnchor).lng,
+                              altitude: 22,
+                            },
+                            ...arBreadcrumbTrail.waypoints.map((wp) => ({
+                              lat: wp.geoPosition.lat,
+                              lng: wp.geoPosition.lng,
+                              altitude: wp.geoPosition.altitudeMeters,
+                            })),
+                          ]}
+                          altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                          strokeColor="#38bdf8"
+                          outerColor="#0284c7"
+                          strokeWidth={5}
+                          outerWidth={0.2}
+                          extruded
+                        />
+                        {arBreadcrumbTrail.waypoints.map((wp) => (
+                          <Marker3D
+                            key={`g3d-crumb-${wp.id}`}
+                            position={{
+                              lat: wp.geoPosition.lat,
+                              lng: wp.geoPosition.lng,
+                              altitude: wp.geoPosition.altitudeMeters,
+                            }}
+                            altitudeMode={AltitudeMode.RELATIVE_TO_GROUND}
+                            extruded
+                            label={
+                              wp.isDestination
+                                ? `NEXT STOP 0${arBreadcrumbTrail.toLandmark.walkingOrder}: ${arBreadcrumbTrail.toLandmark.shortTitle}`
+                                : `› ${wp.distanceRemainingMeters}m`
+                            }
+                            title={wp.label}
+                            onClick={() => {
+                              if (wp.isDestination) {
+                                onSelectLandmark(arBreadcrumbTrail.toLandmark);
+                                onSelectFact(arBreadcrumbTrail.toLandmark.arFacts[0] || null);
+                              }
+                            }}
+                          />
+                        ))}
+                      </>
+                    )}
                 </Map3D>
               </Map3DErrorBoundary>
             </div>
@@ -2292,7 +2743,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
 
         {/* Top-Left Minimal Spec Header & Stacked Model Visibility Drawer */}
         {!cleanMode && (
-        <div className="absolute top-3 left-3 right-3 md:right-auto md:top-4 md:left-4 z-20 pointer-events-none flex flex-col items-start gap-2 md:max-w-md">
+        <div className="absolute top-3 left-3 right-3 sm:right-auto sm:top-4 sm:left-4 z-20 pointer-events-none flex flex-col items-start gap-2 sm:max-w-[330px] lg:max-w-[390px] xl:max-w-md">
         <div className="w-full pointer-events-auto bg-[#0f172ae6] border border-slate-700/80 rounded-xl px-3.5 py-2.5 md:px-4 md:py-3 shadow-lg">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs font-mono text-amber-400 truncate">
@@ -2333,11 +2784,11 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           <h2 className="text-base md:text-lg font-bold text-white mt-0.5 tracking-tight">
             {selectedLandmark.shortTitle}
           </h2>
-          <p className="hidden sm:block text-xs text-slate-300 mt-0.5 line-clamp-2">
+          <p className="hidden lg:block text-xs text-slate-300 mt-0.5 line-clamp-2">
             {selectedLandmark.architecturalStyle} — {selectedLandmark.architect}
           </p>
 
-          <div className="hidden sm:flex flex-wrap items-center gap-2 mt-2.5 pt-2 border-t border-slate-800 text-[11px] font-mono text-slate-400">
+          <div className="hidden lg:flex flex-wrap items-center gap-2 mt-2.5 pt-2 border-t border-slate-800 text-[11px] font-mono text-slate-400">
             <span>
               {google3DCameraPose.center.lat.toFixed(4)}°N,{' '}
               {Math.abs(google3DCameraPose.center.lng).toFixed(4)}°W
@@ -2361,8 +2812,8 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             </a>
           </div>
 
-          {/* Compact Mobile Action Row inside Header Card (< md) */}
-          <div className="flex md:hidden items-center gap-2 mt-2 pt-2 border-t border-slate-800">
+          {/* Compact Mobile & Tablet Action Row inside Header Card (< lg) */}
+          <div className="flex lg:hidden items-center gap-2 mt-2 pt-2 border-t border-slate-800">
             <button
               type="button"
               onClick={() =>
@@ -2397,7 +2848,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         </div>
 
         {/* Model Visibility Controls Drawer (Stacked cleanly beneath Spec Header) */}
-        <div className="hidden md:block pointer-events-auto">
+        <div className="relative hidden sm:block pointer-events-auto z-[25]">
           <button
             type="button"
             onClick={() => setVisibilityPanelOpen((o) => !o)}
@@ -2416,7 +2867,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               role="region"
               aria-label="Toggle visibility for all 3D Cleveland landmark models"
               data-testid="model-visibility-panel"
-              className="mt-2 w-72 bg-[#0f172af5] border border-slate-700/90 rounded-2xl p-3 shadow-2xl space-y-2.5"
+              className="sm:absolute sm:left-full sm:top-0 sm:ml-2 mt-2 sm:mt-0 w-72 z-[25] bg-[#0f172af5] border border-slate-700/90 rounded-2xl p-3 shadow-2xl space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
                 <span className="text-xs font-mono text-amber-400 font-semibold">
@@ -2438,6 +2889,15 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                     className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-rose-300 border border-slate-700 cursor-pointer"
                   >
                     Hide All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibilityPanelOpen(false)}
+                    data-testid="close-model-visibility-btn"
+                    aria-label="Close 3D model visibility panel"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -2509,9 +2969,9 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         </div>
         )}
 
-        {/* Top-Right 3D Engine Switcher (Google Earth 3D Tiles vs Architectural 3D AR), Audio & ViroReact Controls (Desktop md+) */}
+        {/* Top-Right 3D Engine Switcher (Google Earth 3D Tiles vs Architectural 3D AR), Audio & ViroReact Controls (Desktop lg+) */}
         {!cleanMode && (
-        <div className="hidden md:flex absolute top-4 right-4 z-10 items-center gap-2 pointer-events-auto">
+        <div className="hidden lg:flex absolute top-4 right-4 z-10 items-center gap-2 pointer-events-auto">
           <div
             className="flex items-center bg-[#0f172ae6] p-1 rounded-xl border border-slate-700 shadow-lg"
             role="group"
@@ -2570,12 +3030,12 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         )}
 
         {/* Transparent 3D Compass Needle (Top-Right Corner) Guiding to Next Walking Path Landmark */}
-        {!cleanMode && (
+        {!cleanMode && arWaypointsEnabled && (
         <div
           role="region"
           aria-label={`Next Landmark Transparent 3D Compass toward ${nextLandmarkCompass.nextLandmark.shortTitle}`}
           data-testid="top-right-next-landmark-compass"
-          className="absolute top-16 right-3 sm:top-[64px] sm:right-4 z-15 pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-slate-950/25 backdrop-blur-[2px] border border-white/15 shadow-lg"
+          className="hidden sm:flex absolute top-4 right-4 lg:top-[64px] z-15 pointer-events-auto items-center gap-2.5 px-3 py-2 rounded-2xl bg-slate-950/25 backdrop-blur-[2px] border border-white/15 shadow-lg"
         >
           <button
             type="button"
@@ -2665,7 +3125,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         {!cleanMode && arLensActive && (
           <div className="absolute inset-0 pointer-events-none z-10">
             {/* Subtle ViroReact & Google Maps 3D Spatial Calibration Reticle + Direct Share AR View Button */}
-            <div className="hidden md:flex items-center gap-2 absolute top-[152px] right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto shadow-lg">
+            <div className="hidden lg:flex items-center gap-2 absolute top-[152px] right-4 bg-[#0f172ae6] border border-amber-500/40 rounded-lg px-3 py-1.5 text-[11px] font-mono text-amber-300 pointer-events-auto shadow-lg">
               <span>
                 {viewportEngine === 'GOOGLE_EARTH_3D'
                   ? `Google Maps 3D (<gmp-map-3d>) · Range ${google3DCameraPose.range}m · Era ≤ ${eraMaxYear}`
@@ -2752,10 +3212,125 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </div>
         )}
 
+        {/* Projected AR Breadcrumb Trail Nodes (Independent of AR Fact Pins) */}
+        {!cleanMode && arWaypointsEnabled && (
+          <div className="absolute inset-0 pointer-events-none z-10">
+            {projectedBreadcrumbs.map(({ node, projection }) => {
+              if (node.isDestination || !projection.isOnScreen) return null;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() =>
+                    handleManualGyroHeadingChange(arBreadcrumbTrail.bearingDeg)
+                  }
+                  data-testid={`ar-breadcrumb-node-${node.stepIndex}`}
+                  aria-label={`AR breadcrumb ${node.stepIndex} toward ${arBreadcrumbTrail.toLandmark.shortTitle}, ${node.distanceRemainingMeters} meters remaining`}
+                  style={{
+                    transform: `translate3d(${projection.x}px, ${projection.y}px, 0) translate(-50%, -50%)`,
+                  }}
+                  className="pointer-events-auto absolute top-0 left-0 flex items-center gap-1.5 px-2 py-1 rounded-full bg-slate-950/85 hover:bg-sky-950/90 border border-sky-400/70 text-[10px] font-mono text-sky-200 shadow-[0_0_14px_rgba(56,189,248,0.35)] transition-transform duration-150 cursor-pointer"
+                >
+                  <span
+                    className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-sky-500/25 text-sky-300 border border-sky-400/50"
+                    style={{
+                      transform: `rotate(${projection.arrowRotationDeg}deg)`,
+                    }}
+                  >
+                    <ArrowUp className="w-2.5 h-2.5" />
+                  </span>
+                  <span className="font-semibold text-sky-100 tabular-nums">
+                    {node.distanceRemainingMeters}m
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Next-Landmark AR Visual Waypoint Indicator (Elevated z-[21] above corner HUD cards, below modals) */}
+        {!cleanMode &&
+          arWaypointsEnabled &&
+          projectedBreadcrumbs
+            .filter(({ node }) => node.isDestination)
+            .map(({ node, projection }) => (
+              <div
+                key={`waypoint-layer-${node.id}`}
+                className="absolute inset-0 pointer-events-none z-[21]"
+              >
+                <div
+                  role="region"
+                  aria-label={`AR Waypoint Indicator for next stop: Stop 0${arBreadcrumbTrail.toLandmark.walkingOrder} ${arBreadcrumbTrail.toLandmark.shortTitle}`}
+                  data-testid="ar-next-landmark-waypoint"
+                  data-next-landmark={arBreadcrumbTrail.toLandmark.id}
+                  data-waypoint-on-screen={String(projection.isOnScreen)}
+                  style={{
+                    transform: `translate3d(${projection.x}px, ${projection.y}px, 0) translate(-50%, -50%)`,
+                  }}
+                  className="pointer-events-auto absolute top-0 left-0 bg-[#0f172af2] border border-sky-400/80 rounded-xl px-2.5 py-2 shadow-[0_10px_28px_rgba(2,132,199,0.35)] backdrop-blur-xs min-w-[204px] max-w-[244px] transition-transform duration-150"
+                >
+                  <div className="flex items-center gap-2">
+                    <div
+                      data-testid="ar-waypoint-direction-arrow"
+                      data-arrow-deg={projection.arrowRotationDeg}
+                      className="w-7 h-7 rounded-lg bg-sky-500/20 border border-sky-400/60 flex items-center justify-center text-sky-300 shrink-0"
+                      style={{
+                        transform: `rotate(${projection.arrowRotationDeg}deg)`,
+                      }}
+                    >
+                      <ArrowUp className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-mono text-sky-300 flex items-center gap-1">
+                        <Route className="w-3 h-3 shrink-0" />
+                        <span>
+                          AR Waypoint · Stop 0{arBreadcrumbTrail.toLandmark.walkingOrder}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-white truncate">
+                        {arBreadcrumbTrail.toLandmark.shortTitle}
+                      </div>
+                      <div className="text-[10px] font-mono text-emerald-300 tabular-nums">
+                        {arBreadcrumbTrail.distanceMeters}m {arBreadcrumbTrail.cardinal} · ~
+                        {arBreadcrumbTrail.walkingMinutes} min walk
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-1.5 pt-1.5 border-t border-slate-800 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleManualGyroHeadingChange(arBreadcrumbTrail.bearingDeg)
+                      }
+                      data-testid="ar-waypoint-focus-btn"
+                      className="flex-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-200 border border-slate-700 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Focus Path
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectLandmark(arBreadcrumbTrail.toLandmark);
+                        onSelectFact(
+                          arBreadcrumbTrail.toLandmark.arFacts[0] || null
+                        );
+                      }}
+                      data-testid="ar-waypoint-advance-btn"
+                      className="flex-1 px-2 py-1 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-[10px] cursor-pointer whitespace-nowrap"
+                    >
+                      Go Stop 0{arBreadcrumbTrail.toLandmark.walkingOrder} →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+
         {/* Selected AR Historical Fact Detail Card (Desktop Floating Overlay md+) */}
         {!cleanMode && selectedFact && (
           <div
-            className="hidden md:block absolute bottom-28 right-4 z-20 w-[330px] max-w-[90vw] bg-[#0f172af5] border border-amber-500/50 rounded-2xl p-4 shadow-2xl pointer-events-auto"
+            className={`hidden md:block absolute ${
+              dockCollapsed ? 'bottom-14' : 'bottom-52 lg:bottom-[208px]'
+            } right-4 z-20 w-[300px] lg:w-[330px] max-w-[90vw] max-h-[calc(100%-350px)] overflow-y-auto bg-[#0f172af5] border border-amber-500/50 rounded-2xl p-3.5 shadow-2xl pointer-events-auto transition-all duration-200`}
             role="dialog"
             aria-label={`Historical fact: ${selectedFact.title}`}
           >
@@ -2766,9 +3341,12 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectFact(null)}
-                className="text-slate-400 hover:text-white px-1.5 py-0.5 rounded text-xs"
+                data-testid="close-selected-fact-btn"
+                aria-label={`Close ${selectedFact.title} historical fact`}
+                className="inline-flex items-center gap-1 text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 px-2 py-0.5 rounded-md text-xs cursor-pointer"
               >
-                Close
+                <X className="w-3 h-3" />
+                <span>Close</span>
               </button>
             </div>
             <h3 className="text-base font-bold text-white mt-1">
@@ -2809,9 +3387,13 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             aria-modal="true"
             aria-label="Share 3D AR View and Discovery Fact to Social Media"
             data-testid="ar-direct-share-modal"
+            onClick={() => setArShareOverlayOpen(false)}
             className="absolute inset-0 z-30 bg-slate-950/80 flex items-center justify-center p-3 sm:p-5 pointer-events-auto"
           >
-            <div className="w-full max-w-lg bg-[#0f172a] border border-amber-500/60 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 max-h-full overflow-y-auto">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg bg-[#0f172a] border border-amber-500/60 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 max-h-full overflow-y-auto"
+            >
               {/* Modal Header */}
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
                 <div>
@@ -2990,6 +3572,15 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>Postcard Studio</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setArShareOverlayOpen(false)}
+                  data-testid="ar-share-footer-close-btn"
+                  className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 font-medium text-xs cursor-pointer whitespace-nowrap"
+                >
+                  Close
+                </button>
               </div>
 
               {shareStatusMessage && (
@@ -3006,25 +3597,29 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         )}
 
         {/* Temporary Live Location Share Link Modal */}
-        {liveLocationModalOpen && liveLocationShareLink && (
+        {liveLocationModalOpen && activeLiveLocationShareLink && (
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Share Temporary Live Location Link"
             data-testid="ar-live-location-share-modal"
+            onClick={() => setLiveLocationModalOpen(false)}
             className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 pointer-events-auto"
           >
-            <div className="w-full max-w-xl bg-[#0f172a] border border-emerald-500/60 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl bg-[#0f172a] border border-emerald-500/60 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
+            >
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
                 <div>
                   <div className="text-[11px] font-mono text-emerald-400 flex items-center gap-1.5">
                     <Radio className="w-3.5 h-3.5" />
                     <span>
-                      Temporary Live Location Share · Token {liveLocationShareLink.token}
+                      Temporary Live Location Share · Token {activeLiveLocationShareLink.token}
                     </span>
                   </div>
                   <h3 className="text-base font-bold text-white mt-0.5">
-                    Share Live Walker Coordinates at {liveLocationShareLink.landmarkTitle}
+                    Share Live Walker Coordinates at {activeLiveLocationShareLink.landmarkTitle}
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
                     Recipients opening this temporary link jump straight to this landmark and your live trail coordinates.
@@ -3051,7 +3646,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                     data-testid="live-location-landmark-id"
                     className="text-xs font-mono font-bold text-amber-300 break-all mt-0.5"
                   >
-                    {liveLocationShareLink.landmarkId}
+                    {activeLiveLocationShareLink.landmarkId}
                   </div>
                 </div>
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
@@ -3062,7 +3657,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                     data-testid="live-location-coordinates"
                     className="text-xs font-mono font-bold text-sky-300 whitespace-nowrap mt-0.5"
                   >
-                    {liveLocationShareLink.coordinatesLabel}
+                    {activeLiveLocationShareLink.coordinatesLabel}
                   </div>
                 </div>
                 <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
@@ -3073,11 +3668,11 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                     data-testid="live-location-expiry"
                     className="text-xs font-mono font-bold text-emerald-300 whitespace-nowrap mt-0.5"
                   >
-                    {new Date(liveLocationShareLink.expiresAtMs).toLocaleTimeString([], {
+                    {new Date(activeLiveLocationShareLink.expiresAtMs).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}{' '}
-                    ({liveLocationShareLink.ttlMinutes}m)
+                    ({activeLiveLocationShareLink.ttlMinutes}m)
                   </div>
                 </div>
               </div>
@@ -3116,7 +3711,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                   data-testid="live-location-share-url"
                   className="text-xs font-mono text-emerald-300 break-all select-all"
                 >
-                  {liveLocationShareLink.url}
+                  {activeLiveLocationShareLink.url}
                 </div>
               </div>
 
@@ -3150,6 +3745,15 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                   <RotateCcw className="w-3.5 h-3.5 text-emerald-400" />
                   <span>New Link</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setLiveLocationModalOpen(false)}
+                  data-testid="live-location-footer-close-btn"
+                  className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 font-medium text-xs cursor-pointer whitespace-nowrap"
+                >
+                  Close
+                </button>
               </div>
 
               {liveLocationStatusMessage && (
@@ -3172,15 +3776,17 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         )}
 
         {/* 3D Gyroscope Compass Needle & Historical Sightline Alignment Overlay */}
-        {!cleanMode && (
+        {!cleanMode && gyroCompassVisible && (
         <div
           role="region"
           aria-label="3D Gyroscope Compass Needle and Historical Sightline Overlay"
           data-testid="gyro-compass-overlay"
-          className="hidden sm:block absolute bottom-28 left-4 z-20 w-[268px] bg-[#0f172af2] border border-slate-700/90 rounded-2xl p-3 shadow-2xl pointer-events-auto"
+          className={`hidden sm:block absolute ${
+            dockCollapsed ? 'bottom-14' : 'bottom-52 lg:bottom-[208px]'
+          } left-4 z-20 w-[244px] lg:w-[264px] bg-[#0f172af2] border border-slate-700/90 rounded-2xl p-2.5 shadow-2xl pointer-events-auto transition-all duration-200`}
         >
           {/* Header: Gyro Sensor Mode & Sightline Lock Status */}
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
             <div className="flex items-center gap-1.5 text-[11px] font-mono text-amber-400 font-semibold">
               <Navigation className="w-3.5 h-3.5 text-amber-400" />
               <span>
@@ -3206,10 +3812,10 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </div>
 
           {/* Middle Row: 3D Perspective Tilted Compass Dial & Needle + Telemetry */}
-          <div className="flex items-center gap-3 py-2.5">
+          <div className="flex items-center gap-2.5 py-2">
             {/* 3D Perspective Gimbal Housing */}
             <div
-              className="relative w-20 h-20 shrink-0 flex items-center justify-center"
+              className="relative w-16 h-16 shrink-0 flex items-center justify-center"
               style={{ perspective: '340px' }}
             >
               <div
@@ -3217,7 +3823,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                 data-heading-deg={compassAlignment.deviceHeadingDeg}
                 data-relative-angle-deg={compassAlignment.relativeNeedleAngleDeg}
                 data-aligned={String(compassAlignment.isAligned)}
-                className={`relative w-[76px] h-[76px] rounded-full border-2 transition-transform duration-150 ease-out flex items-center justify-center shadow-inner ${
+                className={`relative w-[62px] h-[62px] rounded-full border-2 transition-transform duration-150 ease-out flex items-center justify-center shadow-inner ${
                   compassAlignment.isAligned
                     ? 'bg-slate-950 border-emerald-400/80 shadow-emerald-500/20'
                     : 'bg-slate-950 border-amber-500/60'
@@ -3250,7 +3856,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                 </div>
 
                 {/* Inner Elevation Concentric Reticle Ring */}
-                <div className="w-11 h-11 rounded-full border border-dashed border-slate-700/90" />
+                <div className="w-9 h-9 rounded-full border border-dashed border-slate-700/90" />
 
                 {/* 3D Faceted Historical Sightline Pointer Needle */}
                 <div
@@ -3262,7 +3868,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
                 >
                   <svg
                     viewBox="0 0 64 64"
-                    className="w-14 h-14 overflow-visible"
+                    className="w-11 h-11 overflow-visible"
                     aria-hidden="true"
                   >
                     {/* North/Sightline Forward Faceted Spear (Emerald when aligned, Amber when seeking) */}
@@ -3410,9 +4016,9 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </button>
         </div>
 
-        <div className="bg-[#0f172af5] border border-slate-700/90 rounded-2xl p-3 shadow-2xl">
+        <div className="bg-[#0f172af5] border border-slate-700/90 rounded-2xl p-2.5 shadow-2xl">
           {/* Row 1: 6 Cleveland Landmark Camera Presets */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-2 border-b border-slate-800">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 border-b border-slate-800">
             <span className="text-[11px] font-mono text-slate-400 mr-1 whitespace-nowrap shrink-0">
               <Compass className="w-3.5 h-3.5 inline mr-1 text-amber-400" />
               3D Stops:
@@ -3440,8 +4046,8 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </div>
 
           {/* Row 2: AR Lens Toggle, Era Time-Slider, Material Finish & Camera Reset */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5">
-            <div className="ar-lens-controls flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 pt-2">
+            <div className="ar-lens-controls flex items-center gap-1.5 sm:gap-2 overflow-x-auto sm:overflow-visible sm:flex-wrap max-w-full pb-1 sm:pb-0">
               <button
                 type="button"
                 onClick={onToggleArLens}
@@ -3453,6 +4059,24 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{arLensActive ? 'AR Overlays: ON' : 'AR Overlays: OFF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setArWaypointsEnabled((prev) => !prev)}
+                aria-pressed={arWaypointsEnabled}
+                data-testid="ar-lens-waypoints-btn"
+                title="Toggle AR breadcrumb path and directional waypoint indicator for the next walking landmark"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  arWaypointsEnabled
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-400/60'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:text-white'
+                }`}
+              >
+                <Route className="w-3.5 h-3.5" />
+                <span>
+                  {arWaypointsEnabled ? 'Waypoints: ON' : 'Waypoints: OFF'}
+                </span>
               </button>
 
               <button
@@ -3686,9 +4310,12 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
             <button
               type="button"
               onClick={() => onSelectFact(null)}
-              className="text-slate-400 hover:text-white px-1.5 py-0.5 rounded text-xs"
+              data-testid="close-selected-fact-mobile-btn"
+              aria-label={`Close ${selectedFact.title} historical fact`}
+              className="inline-flex items-center gap-1 text-slate-300 hover:text-white bg-slate-800/80 px-2 py-0.5 rounded-md text-xs cursor-pointer"
             >
-              Close
+              <X className="w-3 h-3" />
+              <span>Close</span>
             </button>
           </div>
           <h3 className="text-base font-bold text-white mt-1">

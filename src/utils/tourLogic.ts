@@ -3007,6 +3007,470 @@ export function buildOfflineDistrictSnapshot(params: {
   };
 }
 
+export interface ARBreadcrumbNode {
+  id: string;
+  stepIndex: number;
+  totalSteps: number;
+  fraction: number;
+  isDestination: boolean;
+  scenePosition3D: [number, number, number];
+  geoPosition: { lat: number; lng: number; altitudeMeters: number };
+  distanceRemainingMeters: number;
+  label: string;
+}
+
+export interface ARBreadcrumbTrailModel {
+  fromLandmarkId: string;
+  toLandmark: LandmarkBlueprint;
+  distanceMeters: number;
+  walkingMinutes: number;
+  bearingDeg: number;
+  cardinal: string;
+  waypoints: ARBreadcrumbNode[];
+}
+
+export interface ViewportWaypointProjection {
+  x: number;
+  y: number;
+  isOnScreen: boolean;
+  isBehindCamera: boolean;
+  arrowRotationDeg: number;
+}
+
+/**
+ * Generates an ordered series of AR breadcrumb waypoints (3D scene + WGS84 geo altitude)
+ * guiding the user from the active landmark toward the next walking landmark in the itinerary.
+ */
+export function buildARBreadcrumbTrail(params: {
+  currentLandmark: LandmarkBlueprint;
+  landmarks: LandmarkBlueprint[];
+  walkerPosition?: GeoPoint;
+  liveLocationsById?: Record<string, GeoPoint | undefined>;
+  stepCount?: number;
+}): ARBreadcrumbTrailModel {
+  const { currentLandmark, landmarks } = params;
+  const toLandmark = resolveNextWalkingLandmark(currentLandmark, landmarks);
+  const stepCount = Math.max(2, Math.min(8, Math.round(params.stepCount ?? 4)));
+
+  const startGeo =
+    params.walkerPosition ||
+    params.liveLocationsById?.[currentLandmark.id] ||
+    currentLandmark.tourAnchor;
+  const endGeo =
+    params.liveLocationsById?.[toLandmark.id] || toLandmark.tourAnchor;
+
+  const distanceMeters = calculateHaversineDistanceMeters(startGeo, endGeo);
+  const walkingMinutes = estimateWalkingMinutes(distanceMeters, 2);
+  const bearing = calculateCompassBearing(startGeo, endGeo);
+
+  const [sx, sy, sz] = currentLandmark.scenePosition3D;
+  const [ex, ey, ez] = toLandmark.scenePosition3D;
+
+  const waypoints: ARBreadcrumbNode[] = [];
+  for (let i = 1; i <= stepCount; i++) {
+    const fraction = i / stepCount;
+    const isDestination = i === stepCount;
+
+    const px = Number((sx + (ex - sx) * fraction).toFixed(3));
+    const pz = Number((sz + (ez - sz) * fraction).toFixed(3));
+    const baseY = sy + (ey - sy) * fraction;
+    const py = isDestination
+      ? Number(Math.max(5.5, ey + 6.5).toFixed(3))
+      : Number((baseY + 2.4 + Math.sin(fraction * Math.PI) * 1.4).toFixed(3));
+
+    const lat = Number(
+      (startGeo.lat + (endGeo.lat - startGeo.lat) * fraction).toFixed(6)
+    );
+    const lng = Number(
+      (startGeo.lng + (endGeo.lng - startGeo.lng) * fraction).toFixed(6)
+    );
+    const altitudeMeters = Math.round(24 + fraction * 44);
+    const distanceRemainingMeters = Math.max(
+      0,
+      Math.round(distanceMeters * (1 - fraction))
+    );
+
+    waypoints.push({
+      id: `breadcrumb-${currentLandmark.id}-to-${toLandmark.id}-${i}`,
+      stepIndex: i,
+      totalSteps: stepCount,
+      fraction: Number(fraction.toFixed(3)),
+      isDestination,
+      scenePosition3D: [px, py, pz],
+      geoPosition: { lat, lng, altitudeMeters },
+      distanceRemainingMeters,
+      label: isDestination
+        ? `Stop 0${toLandmark.walkingOrder}: ${toLandmark.shortTitle}`
+        : `${distanceRemainingMeters}m to ${toLandmark.shortTitle}`,
+    });
+  }
+
+  return {
+    fromLandmarkId: currentLandmark.id,
+    toLandmark,
+    distanceMeters,
+    walkingMinutes,
+    bearingDeg: bearing.degrees,
+    cardinal: bearing.cardinal,
+    waypoints,
+  };
+}
+
+/**
+ * Projects a 3D NDC point onto viewport pixel bounds, clamping off-screen or behind-camera
+ * targets cleanly onto the padded viewport perimeter with an accurate directional arrow angle.
+ */
+export function projectWaypointToViewportBounds(params: {
+  ndcX: number;
+  ndcY: number;
+  inFront: boolean;
+  width: number;
+  height: number;
+  marginX?: number;
+  marginYTop?: number;
+  marginYBottom?: number;
+}): ViewportWaypointProjection {
+  const width = Math.max(240, params.width);
+  const height = Math.max(240, params.height);
+  const marginX = Math.min(width * 0.35, params.marginX ?? 116);
+  const marginYTop = Math.min(height * 0.35, params.marginYTop ?? 148);
+  const marginYBottom = Math.min(height * 0.35, params.marginYBottom ?? 192);
+
+  const rawSx = (params.ndcX * 0.5 + 0.5) * width;
+  const rawSy = (-(params.ndcY * 0.5) + 0.5) * height;
+
+  const isOnScreen =
+    params.inFront &&
+    rawSx >= marginX &&
+    rawSx <= width - marginX &&
+    rawSy >= marginYTop &&
+    rawSy <= height - marginYBottom;
+
+  const cx = width / 2;
+  const cy = height / 2;
+  // Flip vector if behind camera so edge indicator points toward turning direction
+  const dx = params.inFront ? rawSx - cx : -(rawSx - cx);
+  const dy = params.inFront ? rawSy - cy : -(rawSy - cy);
+
+  const arrowRotationDeg =
+    Math.hypot(dx, dy) < 0.001
+      ? 0
+      : Math.round((Math.atan2(dx, -dy) * 180) / Math.PI);
+
+  if (isOnScreen) {
+    return {
+      x: Math.round(rawSx),
+      y: Math.round(rawSy),
+      isOnScreen: true,
+      isBehindCamera: false,
+      arrowRotationDeg,
+    };
+  }
+
+  const halfW = Math.max(12, width / 2 - marginX);
+  const minY = marginYTop;
+  const maxY = Math.max(minY + 12, height - marginYBottom);
+  const halfHTop = Math.max(12, cy - minY);
+  const halfHBottom = Math.max(12, maxY - cy);
+
+  let scale = 1;
+  if (Math.abs(dx) > 0.001) {
+    scale = Math.min(scale, halfW / Math.abs(dx));
+  }
+  if (dy < -0.001) {
+    scale = Math.min(scale, halfHTop / Math.abs(dy));
+  } else if (dy > 0.001) {
+    scale = Math.min(scale, halfHBottom / Math.abs(dy));
+  }
+
+  // Push all the way to the boundary if behind camera or outside bounds
+  if (!params.inFront || scale === 1) {
+    const maxScaleX = Math.abs(dx) > 0.001 ? halfW / Math.abs(dx) : Number.POSITIVE_INFINITY;
+    const maxScaleY =
+      dy < -0.001
+        ? halfHTop / Math.abs(dy)
+        : dy > 0.001
+        ? halfHBottom / Math.abs(dy)
+        : Number.POSITIVE_INFINITY;
+    const edgeScale = Math.min(maxScaleX, maxScaleY);
+    scale = Number.isFinite(edgeScale) ? edgeScale : 1;
+  }
+
+  const clampedX = Math.max(marginX, Math.min(width - marginX, cx + dx * scale));
+  const clampedY = Math.max(minY, Math.min(maxY, cy + dy * scale));
+
+  return {
+    x: Math.round(clampedX),
+    y: Math.round(clampedY),
+    isOnScreen: false,
+    isBehindCamera: !params.inFront,
+    arrowRotationDeg,
+  };
+}
+
+export interface LandmarkDailyWeatherForecastDay {
+  dayIndex: 0 | 1 | 2;
+  dayLabel: string;
+  dateLabel: string;
+  highTempF: number;
+  lowTempF: number;
+  precipitationProbabilityPercent: number;
+  windSpeedMph: number;
+  weatherCode: number;
+  condition: WmoWeatherDescriptor;
+}
+
+export interface Landmark3DayWeatherOutlook {
+  landmarkId: string;
+  landmarkTitle: string;
+  districtName: string;
+  latitude: number;
+  longitude: number;
+  elevationMeters: number;
+  season: ClevelandSeasonId;
+  seasonLabel: string;
+  microClimateLabel: string;
+  climateNote: string;
+  days: LandmarkDailyWeatherForecastDay[];
+}
+
+/**
+ * Maps a Date (defaults to now) to Cleveland's meteorological season.
+ */
+export function getClevelandSeasonFromDate(
+  date: Date = new Date()
+): ClevelandSeasonId {
+  const month = date.getMonth(); // 0 = Jan ... 11 = Dec
+  if (month >= 2 && month <= 4) return 'SPRING';
+  if (month >= 5 && month <= 7) return 'SUMMER';
+  if (month >= 8 && month <= 10) return 'AUTUMN';
+  return 'WINTER';
+}
+
+const SEASON_DISPLAY_LABELS: Record<ClevelandSeasonId, string> = {
+  SPRING: 'Spring',
+  SUMMER: 'Summer',
+  AUTUMN: 'Autumn',
+  WINTER: 'Winter',
+};
+
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/**
+ * Computes a deterministic 3-day high/low temperature and condition outlook
+ * for a landmark's exact Cleveland coordinates and micro-climate using the
+ * NOAA-grounded Cleveland historical climate profile.
+ */
+export function buildLandmark3DayWeatherForecast(
+  landmark: LandmarkBlueprint,
+  options?: {
+    season?: ClevelandSeasonId;
+    referenceDate?: Date;
+  }
+): Landmark3DayWeatherOutlook {
+  const referenceDate = options?.referenceDate ?? new Date();
+  const season = options?.season ?? getClevelandSeasonFromDate(referenceDate);
+  const hourly = buildClevelandHistoricalClimateProfile(landmark, season);
+
+  const temps = hourly.map((p) => p.avgTempF);
+  const baseLowF = Math.min(...temps);
+  const baseHighF = Math.max(...temps);
+  const avgPrecip =
+    hourly.reduce((sum, p) => sum + p.avgPrecipProb, 0) / Math.max(1, hourly.length);
+  const avgWind =
+    hourly.reduce((sum, p) => sum + p.avgWindMph, 0) / Math.max(1, hourly.length);
+
+  const isLakefront =
+    landmark.districtId === 'north-coast-harbor' ||
+    landmark.id === 'rock-hall' ||
+    landmark.id === 'harbor-lighthouse';
+  const isValleyBridge = landmark.id === 'guardians-of-traffic';
+  const isMarketCorridor = landmark.id === 'west-side-market';
+
+  // Fine-grained elevation & latitude adjustment from landmark tourAnchor
+  const elevationDeltaF = -((landmark.tourAnchor.elevationMeters - 190) * 0.04);
+  const lakeLatitudeCoolingF =
+    (landmark.tourAnchor.lat - 41.498) * (season === 'SUMMER' ? -110 : -55);
+
+  const microClimateLabel = isLakefront
+    ? 'Lake Erie Shoreline Micro-Climate'
+    : isValleyBridge
+    ? 'Cuyahoga Valley Bridge Corridor'
+    : isMarketCorridor
+    ? 'Ohio City Elevated Terrace'
+    : 'Downtown Civic Heat-Island Core';
+
+  const climateNote = isLakefront
+    ? 'Lake Erie onshore winds cool daytime peaks slightly and lift shoreline mist & gust potential.'
+    : isValleyBridge
+    ? 'Exposed river-valley span funnels crosswinds and cools overnight lows slightly below downtown streets.'
+    : isMarketCorridor
+    ? 'West-side ridge experiences crisp morning breezes with clear architectural visibility.'
+    : 'Dense limestone & masonry blocks buffer lake gusts and hold slightly warmer afternoon highs.';
+
+  // Deterministic 3-day synoptic curve anchored around the landmark's climate profile
+  const dayProfiles = [
+    { tempShiftF: 1.4, lowShiftF: 0.6, precipShift: -4, windShiftMph: -1.1 },
+    { tempShiftF: -1.1, lowShiftF: -0.8, precipShift: 9, windShiftMph: 2.2 },
+    { tempShiftF: 2.3, lowShiftF: 1.0, precipShift: -6, windShiftMph: -0.4 },
+  ];
+
+  // Subtle stop-specific offset so consecutive landmarks show realistic local variation
+  const orderPhase = ((landmark.walkingOrder % 3) - 1) * 0.7;
+
+  const days: LandmarkDailyWeatherForecastDay[] = ([0, 1, 2] as const).map((dayIdx) => {
+    const targetDate = new Date(referenceDate.getTime());
+    targetDate.setDate(referenceDate.getDate() + dayIdx);
+
+    const dayLabel =
+      dayIdx === 0
+        ? 'Today'
+        : dayIdx === 1
+        ? 'Tomorrow'
+        : WEEKDAY_SHORT[targetDate.getDay()];
+    const dateLabel = `${MONTH_SHORT[targetDate.getMonth()]} ${targetDate.getDate()}`;
+
+    const profile = dayProfiles[dayIdx];
+    const lakePrecipBoost = isLakefront ? 6 : isValleyBridge ? 2 : 0;
+    const precipProb = Math.max(
+      5,
+      Math.min(
+        78,
+        Math.round(avgPrecip + profile.precipShift + lakePrecipBoost + (dayIdx === 1 ? 4 : 0))
+      )
+    );
+
+    const windSpeedMph = Number(
+      Math.max(
+        4.0,
+        avgWind + profile.windShiftMph + (isLakefront ? 1.8 : isValleyBridge ? 1.2 : -0.4)
+      ).toFixed(1)
+    );
+
+    const rawHighF = Math.round(
+      baseHighF + profile.tempShiftF + elevationDeltaF + lakeLatitudeCoolingF + orderPhase
+    );
+    const overnightDropOffset = isLakefront ? 2.5 : isValleyBridge ? 4.2 : 3.2;
+    const rawLowF = Math.round(
+      baseLowF - overnightDropOffset + profile.lowShiftF + elevationDeltaF * 0.6
+    );
+    const highTempF = Math.max(rawHighF, rawLowF + 6);
+    const lowTempF = Math.min(rawLowF, highTempF - 6);
+
+    let weatherCode = 1; // Partly Cloudy default
+    if (season === 'WINTER' && precipProb >= 30 && highTempF <= 38) {
+      weatherCode = 71; // Lake-Effect Snow Flurries
+    } else if (precipProb >= 38) {
+      weatherCode = 63; // Steady Rain Showers
+    } else if (precipProb >= 29) {
+      weatherCode = 51; // Light Drizzle
+    } else if (precipProb >= 23) {
+      weatherCode = isLakefront ? 45 : 3; // Lakefront Mist & Fog vs Overcast Canopy
+    } else if (precipProb <= 14) {
+      weatherCode = 0; // Clear Lake Erie Sky
+    } else {
+      weatherCode = 2; // Partly Cloudy
+    }
+
+    return {
+      dayIndex: dayIdx,
+      dayLabel,
+      dateLabel,
+      highTempF,
+      lowTempF,
+      precipitationProbabilityPercent: precipProb,
+      windSpeedMph,
+      weatherCode,
+      condition: describeWmoWeatherCode(weatherCode),
+    };
+  });
+
+  return {
+    landmarkId: landmark.id,
+    landmarkTitle: landmark.shortTitle,
+    districtName: landmark.districtName,
+    latitude: landmark.tourAnchor.lat,
+    longitude: landmark.tourAnchor.lng,
+    elevationMeters: landmark.tourAnchor.elevationMeters,
+    season,
+    seasonLabel: SEASON_DISPLAY_LABELS[season],
+    microClimateLabel,
+    climateNote,
+    days,
+  };
+}
+
+export interface UiModalToggleSummaryInput {
+  walkTelemetryModalOpen?: boolean;
+  quizModalOpen: boolean;
+  arShareModalOpen: boolean;
+  liveLocationModalOpen: boolean;
+  factDialogOpen: boolean;
+  modelVisibilityDrawerOpen: boolean;
+  arLensActive: boolean;
+  arWaypointsEnabled: boolean;
+  gyroCompassVisible: boolean;
+  magnifierActive: boolean;
+  cleanMode: boolean;
+}
+
+export interface UiModalStatusSummary {
+  activeModalCount: number;
+  hasAnyOpenModal: boolean;
+  activeOverlayCount: number;
+}
+
+/**
+ * Summarizes currently open UI modals/dialogs and active AR HUD overlays
+ * for the header hamburger toggles menu.
+ */
+export function summarizeUiModalStates(
+  input: UiModalToggleSummaryInput
+): UiModalStatusSummary {
+  const modalFlags = [
+    Boolean(input.walkTelemetryModalOpen),
+    input.quizModalOpen,
+    input.arShareModalOpen,
+    input.liveLocationModalOpen,
+    input.factDialogOpen,
+    input.modelVisibilityDrawerOpen,
+  ];
+  const overlayFlags = input.cleanMode
+    ? []
+    : [
+        input.arLensActive,
+        input.arWaypointsEnabled,
+        input.gyroCompassVisible,
+        input.magnifierActive,
+      ];
+
+  const activeModalCount = modalFlags.filter(Boolean).length;
+  const activeOverlayCount = overlayFlags.filter(Boolean).length;
+
+  return {
+    activeModalCount,
+    hasAnyOpenModal: activeModalCount > 0,
+    activeOverlayCount,
+  };
+}
+
+
+
+
 
 
 

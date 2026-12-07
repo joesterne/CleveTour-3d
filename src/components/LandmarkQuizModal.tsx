@@ -41,6 +41,23 @@ export const LandmarkQuizModal: React.FC<LandmarkQuizModalProps> = ({
     }
   }, [isOpen, landmark]);
 
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen]);
+
   if (!isOpen || !landmark) return null;
 
   const questions = LANDMARK_HISTORICAL_QUIZZES[landmark.id] || [];
@@ -82,9 +99,13 @@ export const LandmarkQuizModal: React.FC<LandmarkQuizModalProps> = ({
       aria-modal="true"
       aria-label={`Historical Arrival Quiz: ${landmark.shortTitle}`}
       data-testid="landmark-arrival-quiz-modal"
+      onClick={onClose}
       className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-xl bg-slate-900 border border-amber-500/60 rounded-2xl shadow-2xl overflow-hidden">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl bg-slate-900 border border-amber-500/60 rounded-2xl shadow-2xl overflow-hidden"
+      >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-4">
           <div>

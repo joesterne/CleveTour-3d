@@ -1210,7 +1210,7 @@ export const ClevelandWalkingMap: React.FC<ClevelandWalkingMapProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-800 p-1 rounded-lg border border-slate-700">
+          <div className="flex flex-wrap items-center bg-slate-800 p-1 rounded-lg border border-slate-700 gap-1 max-w-full">
             <button
               type="button"
               onClick={() => setMapMode('STREET_VIEW_SPLIT')}

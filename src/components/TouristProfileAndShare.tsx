@@ -537,7 +537,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                   type="text"
                   value={explorerName}
                   onChange={(e) => onUpdateExplorerName(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-3 py-1.5 text-base font-bold text-white outline-none"
+                  className="w-full sm:w-auto max-w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-3 py-1.5 text-base font-bold text-white outline-none"
                 />
                 <span className="text-xs font-mono tabular-nums text-slate-300">
                   {passportProgress.visitedLandmarksCount} of {passportProgress.totalLandmarks} Landmarks Stamped ·{' '}
@@ -590,7 +590,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                 {passportProgress.nextMilestoneLabel}
               </div>
             </div>
-            <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-mono tabular-nums shrink-0">
               <span className="text-xs text-slate-400">
                 {passportProgress.districtBadgesUnlockedCount}/3 Districts · {passportProgress.completedQuizzesCount}/6 Quizzes (+{passportProgress.totalQuizBonusPercent}%)
               </span>
@@ -673,7 +673,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
           </div>
 
           {/* Interactive Segmented Filter Controls */}
-          <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg self-start md:self-auto shrink-0">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg self-start md:self-auto max-w-full">
             <button
               type="button"
               onClick={() => setBadgeFilter('ALL')}
@@ -889,9 +889,9 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Saved Favorite Historical Spots & Field Notes (7 Cols) */}
         <div className="lg:col-span-7 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <Heart className="w-5 h-5 text-rose-400" />
+              <Heart className="w-5 h-5 text-rose-400 shrink-0" />
               <span>Saved Favorite Historical Spots ({favoriteLandmarks.length})</span>
             </h3>
             <span className="text-xs font-mono text-slate-400">
@@ -900,7 +900,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
           </div>
 
           {favoriteLandmarks.length === 0 ? (
-            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center space-y-3">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-6 sm:p-8 text-center space-y-3">
               <Bookmark className="w-8 h-8 text-slate-500 mx-auto" />
               <div className="text-base font-semibold text-white">
                 No Saved Historical Spots Yet
@@ -928,10 +928,10 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                 return (
                   <div
                     key={lm.id}
-                    className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3"
+                    className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
                   >
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
+                      <div className="min-w-0">
                         <div className="text-xs font-mono text-amber-400">
                           Stop 0{lm.walkingOrder} · Completed {lm.yearCompleted} · {lm.districtName}
                         </div>
@@ -995,7 +995,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                       >
                         Personal Field Note & Walking Memory:
                       </label>
-                      <div className="flex gap-2">
+                      <div className="flex items-center gap-2">
                         <input
                           id={`note-${lm.id}`}
                           type="text"
@@ -1007,7 +1007,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                               [lm.id]: e.target.value,
                             }))
                           }
-                          className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-500"
+                          className="flex-1 min-w-0 bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-500"
                         />
                         <button
                           type="button"
@@ -1147,7 +1147,7 @@ export const TouristProfileAndShare: React.FC<TouristProfileAndShareProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="submit"
                   className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
