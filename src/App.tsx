@@ -18,11 +18,14 @@ import {
   ProximityNotification,
   ResolvedSpeechWord,
   SpeechBoundarySnapshot,
+  areAllModelsHidden,
   buildHapticFeedbackPulse,
   buildLandmarkNarrationScript,
   calculateCompassBearing,
   calculateHaversineDistanceMeters,
   calculateOfflinePackStats,
+  createClearedModelVisibility,
+  createDefaultModelVisibility,
   detectNewlyUnlockedBadges,
   estimateWalkingMinutes,
   evaluatePassportBadges,
@@ -63,6 +66,7 @@ import {
   BellRing,
   Compass,
   ExternalLink,
+  EyeOff,
   Footprints,
   Heart,
   HelpCircle,
@@ -262,6 +266,43 @@ export default function App() {
   const [cleanMode, setCleanMode] = useState<boolean>(false);
   const [walkTelemetryModalOpen, setWalkTelemetryModalOpen] =
     useState<boolean>(false);
+  const [modelVisibility, setModelVisibility] = useState<Record<string, boolean>>(() =>
+    createDefaultModelVisibility(CLEVELAND_LANDMARKS)
+  );
+
+  const allModelsHidden = areAllModelsHidden(CLEVELAND_LANDMARKS, modelVisibility);
+  const noModalsActive =
+    allModelsHidden &&
+    cleanMode &&
+    !walkTelemetryModalOpen &&
+    !activeQuizLandmark &&
+    !arShareModalOpen &&
+    !liveLocationModalOpen &&
+    !visibilityPanelOpen &&
+    !selectedFact;
+
+  const handleToggleNoModals = useCallback(() => {
+    if (noModalsActive) {
+      setModelVisibility(createDefaultModelVisibility(CLEVELAND_LANDMARKS));
+      setCleanMode(false);
+      setArLensActive(true);
+      setArWaypointsEnabled(true);
+      setGyroCompassVisible(true);
+    } else {
+      setWalkTelemetryModalOpen(false);
+      setActiveQuizLandmark(null);
+      setArShareModalOpen(false);
+      setLiveLocationModalOpen(false);
+      setVisibilityPanelOpen(false);
+      setSelectedFact(null);
+      setArLensActive(false);
+      setArWaypointsEnabled(false);
+      setGyroCompassVisible(false);
+      setMagnifierActive(false);
+      setCleanMode(true);
+      setModelVisibility(createClearedModelVisibility(CLEVELAND_LANDMARKS));
+    }
+  }, [noModalsActive]);
 
   const [offlineMode, setOfflineMode] = useState(false);
   const [livePlacesById, setLivePlacesById] = useState<
@@ -940,7 +981,7 @@ export default function App() {
             e.preventDefault();
             setActiveSection('TOUR_3D');
           }}
-          className="text-base sm:text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0"
+          className="text-[15px] sm:text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0"
         >
           CleveTour 3D
         </a>
@@ -996,8 +1037,8 @@ export default function App() {
           </button>
         </nav>
 
-        {/* Zone 3: Primary Action, Walk Telemetry Modal Toggle & Hamburger Modal Toggles Menu */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        {/* Zone 3: Primary Action, No Modals, Walk Telemetry Modal Toggle & Hamburger Modal Toggles Menu */}
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setWalkTelemetryModalOpen((prev) => !prev)}
@@ -1005,7 +1046,7 @@ export default function App() {
             aria-controls="walk-telemetry-modal"
             data-testid="toggle-walk-telemetry-modal-btn"
             aria-label="Toggle Walk Simulator and Trail Telemetry modal"
-            className={`px-2.5 sm:px-3 py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               walkTelemetryModalOpen
                 ? 'bg-sky-500/20 border-sky-400/70 text-sky-200'
                 : 'bg-slate-900 border-slate-700 text-slate-200 hover:text-white hover:border-slate-500'
@@ -1017,10 +1058,36 @@ export default function App() {
 
           <button
             type="button"
-            onClick={handleAdvanceWalkStep}
-            className="px-3 sm:px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={handleToggleNoModals}
+            aria-pressed={noModalsActive}
+            data-testid="no-modals-btn"
+            aria-label={
+              noModalsActive
+                ? 'Restore all UI modals and 3D models'
+                : 'No Modals: close all modals and clear all 3D models away'
+            }
+            title={
+              noModalsActive
+                ? 'Restore modals, overlays, and 3D models'
+                : 'Close all modals & clear all 3D models away'
+            }
+            className={`px-2 sm:px-2.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold rounded-lg border transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+              noModalsActive
+                ? 'bg-rose-500 text-white border-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.35)]'
+                : 'bg-slate-900 border-rose-500/50 text-rose-200 hover:bg-rose-500/15 hover:text-white'
+            }`}
           >
-            Walk Next Stop
+            <EyeOff className="w-3.5 h-3.5 shrink-0" />
+            <span>{noModalsActive ? 'Restore All' : 'No Modals'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAdvanceWalkStep}
+            className="px-2 sm:px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span className="sm:hidden">Next Stop</span>
+            <span className="hidden sm:inline">Walk Next Stop</span>
           </button>
 
           <UiModalTogglesMenu
@@ -1129,6 +1196,8 @@ export default function App() {
               setVisibilityPanelOpen(false);
               setSelectedFact(null);
             }}
+            noModalsActive={noModalsActive}
+            onToggleNoModals={handleToggleNoModals}
           />
         </div>
       </header>
@@ -1800,6 +1869,8 @@ export default function App() {
               cleanMode={cleanMode}
               onChangeCleanMode={setCleanMode}
               gyroCompassVisible={gyroCompassVisible}
+              modelVisibility={modelVisibility}
+              onChangeModelVisibility={setModelVisibility}
             />
 
             {/* Landmark Details Spotlight: Historical Profile, Arrival Quiz, D3 Climate Best-Time Chart & 30s Highlight Reel */}

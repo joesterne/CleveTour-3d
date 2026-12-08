@@ -20,44 +20,52 @@
 ## Key Features
 
 ### 1. Dual-Engine 3D & AR Viewport (`Cleveland3DViewport`)
-- **Three.js Procedural 3D Architectural Skyline**: Custom multi-part 3D architectural models for all 6 landmarks (Berea sandstone textures, PBR materials, Clay and Wireframe modes, skyline context trees, and walking corridor trail) with per-model visibility toggles (`Show All`, `Hide All`, individual stops).
-- **Google Maps Photorealistic 3D Tiles (`<Map3D>`)**: Hybrid and Satellite 3D Earth views with smooth camera fly-to presets, 360° orbit fly-around, and altitude-anchored 3D historical markers (guarded with WebGL2 detection and automatic fallback to the Three.js engine).
+- **Three.js Procedural 3D Architectural Skyline**: Custom multi-part 3D architectural models for all 6 landmarks (Berea sandstone textures, PBR materials, Clay and Wireframe modes, skyline context trees, and walking corridor trail) with per-model visibility toggles (`Show All`, `Hide All`, individual stops) and synchronized **No Modals** clearing.
+- **Google Maps Photorealistic 3D Tiles (`<Map3D>`)**: Hybrid and Satellite 3D Earth views with smooth camera fly-to presets, 360° orbit fly-around, altitude-anchored 3D historical markers, and 3D breadcrumb polylines (guarded with WebGL2 detection and automatic fallback to the Three.js engine).
+- **AR Next-Landmark Breadcrumbs & Waypoint Indicator**: Projects 3D directional chevrons, a destination beacon, and a viewport **AR Waypoint** card (`Focus Path` / `Go Stop →`) toward the next walking landmark along the itinerary, clamping cleanly to viewport edges with turn-direction arrows when off-screen or behind the camera.
 - **Spatial AR Lens Overlay & `.ar-lens-controls`**:
-  - Toggle projected 3D historical fact nodes anchored in screen space, filterable by **Historical Era slider (`1890–2026`)** and **Fact Category** (`Architecture`, `Engineering`, `Civic History`, `Cultural Milestone`).
+  - Toggle projected 3D historical fact nodes anchored in screen space, filterable by **Historical Era slider (`1890–2026`)** and **Fact Category** (`Architecture`, `Engineering`, `Civic History`, `Cultural Milestone`), with dismissible fact detail cards (`Close` button / `Escape`).
   - **AR Camera Feed**: Live `getUserMedia` WebRTC camera passthrough behind the 3D AR scene.
   - **Favorite (`Heart`) Toggle**: Toggle the active landmark in the global favorites list (`localStorage`-persisted and synced across all cards, headers, and the Passport).
   - **Flashlight Toggle**: Activates an evening-tour low-light enhancement layer combining a Three.js camera-aimed `SpotLight`, canvas/video brightness & exposure boost, a pointer-tracked spotlight vignette overlay, and progressive hardware camera torch constraints where supported.
   - **Magnifier Lens**: Enables a draggable, arrow-key-movable circular `2.0x / 2.5x / 3.5x` optical loupe over the AR scene that samples zoomed-in 3D geometry and live camera pixels alongside the active architectural spec.
-  - **Clean Mode**: Hides all HUD overlays, drawers, compasses, and docks for an unobstructed 3D/AR view (with a compact corner exit button).
+  - **Clean Mode**: Hides all HUD overlays, drawers, compasses, and docks for an unobstructed 3D/AR view (with compact corner `Exit Clean Mode (C)` and `Restore Models` buttons).
   - **Share AR View**: Captures the live 3D canvas (compositing the live camera feed when active) and opens an instant share modal pre-filled with landmark metadata, sightline heading, GPS coordinates, social share links, clipboard copy, PNG snapshot download, and a jump-to-Postcard Studio button.
   - **Share Live Location**: Generates a temporary, expiring share link (`?liveLocation=1&landmark=<id>&lat=...&lng=...&expiresAt=...&token=...`) with selectable `15 min`, `30 min`, or `60 min` lifetimes, clipboard copy, and token regeneration. Recipients opening a valid link jump straight to that landmark and live trail position (expired links display a clear expiration notice).
   - **Reset**: Recalibrates gyroscope AR sightline tracking and resets both the Three.js and Google Maps 3D cameras back to the selected landmark's default view coordinates.
-- **Keyboard Shortcuts**: Press **`H`** to collapse/expand the bottom control dock, **`C`** to toggle Clean Mode, and **`Escape`** to exit Clean Mode.
+- **Keyboard Shortcuts**: Press **`H`** to collapse/expand the bottom control dock, **`C`** to toggle Clean Mode, and **`Escape`** to dismiss active modals, drawers, or Clean Mode.
 - **Transparent 3D Next-Landmark Compass & Gyroscope Overlay**: Top-right 3D compass needle and lower-left gimbal driven by the `DeviceOrientationEvent` API (with manual yaw calibration slider) to guide walkers toward the next stop along the route.
 
-### 2. Live Google Maps Pedestrian Guide & Offline Maps (`ClevelandWalkingMap` + `OfflineDistrictSnapshot`)
+### 2. Responsive Header, Walk Telemetry Modal & UI Modal Toggles (`App.tsx` + `UiModalTogglesMenu`)
+- **Responsive Multi-Viewport Layout**: Single-row sticky top header across desktop, tablet, and `390px` mobile viewports, paired with a compact mobile bottom navigation bar and responsive stacked detail cards.
+- **Walk Telemetry Modal**: Houses the pedestrian walk simulator, trail scrubber, live GPS sync, offline mode switch, tactile haptics telemetry, district ambient soundscape controls, and Google Places grounding strip in a dismissible modal toggled from the top bar (`Walk Telemetry`) or the UI Modals menu.
+- **UI Modals Hamburger Menu (`UiModalTogglesMenu`)**: Centralized drawer with live open-modal badge counts and working switches for every interactive modal (**Walk Telemetry**, **Historical Quiz**, **Share AR View**, **Live Location Share**, **Historical Fact Card**, **3D Model Visibility Drawer**) and AR/HUD overlay (**AR Fact Pins**, **Next-Stop AR Waypoints**, **3D Gyroscope Compass**, **AR Magnifier Lens**, **Clean Viewport Mode**), plus **Close Modals** and **No Modals** actions.
+- **No Modals / Restore All Toggle**: One-click button in the header and hamburger menu that closes every open modal, disables HUD overlays (entering Clean Mode), and clears all 3D architectural models, walking trails, and skyline trees away; clicking **Restore All** (or **Restore Models** in Clean Mode) restores the models and overlays.
+
+### 3. Live Google Maps Pedestrian Guide & Offline Maps (`ClevelandWalkingMap` + `OfflineDistrictSnapshot`)
 - **Pedestrian Routes & Places (New)**: Computes live walking legs and full 6-stop trail telemetry via Google Routes API, hydrates landmark photos, ratings, editorial summaries, and reviews via Places API (New), and lets users search nearby cafes, restaurants, museums, and RTA transit stations.
 - **360° Street-Level Vista Split View**: Interactive azimuth/tilt panning view paired with deep links into Google Street View.
 - **Google Earth 3D & Offline Topographic Vector Trail**: Dedicated 3D corridor map and a full Lake Erie / Cuyahoga River SVG vector fallback with 180m geofence rings when offline or unkeyed.
 - **Static Offline District Map Snapshot (`OfflineDistrictSnapshot`)**: Rendered automatically in the **Walking Guide** section whenever **Offline Mode** is toggled on. Builds a simplified, static SVG snapshot from stored `z16` Web Mercator tile data (`z16/x/y`) for the active landmark's district (`Downtown & Public Square`, `North Coast Harbor`, or `Ohio City & Bridges`), displaying tile grid keys, streets/bridges, Lake Erie and Cuyahoga River water features, district stops, walker GPS pin, 250 m scale bar, stored tile manifest, and one-click district pack caching.
 
-### 3. Pedestrian Telemetry, Geofencing & Haptics (`App.tsx` + `tourLogic.ts`)
+### 4. Pedestrian Telemetry, Geofencing & Haptics (`App.tsx` + `tourLogic.ts`)
 - **Interactive Walk Simulator & Live GPS Sync**: Scrub continuously along the 6-stop corridor (`interpolateTrailPosition`) or sync real browser geolocation (`navigator.geolocation`).
 - **Incoming Live Location Links**: Parses incoming `?liveLocation=1` query parameters (`parseTemporaryLiveLocationShareParams`) on load to automatically focus the shared landmark, place the walker at the shared coordinates, and show a dismissible active or expired link banner.
 - **180m Geofence Push Notifications**: Triggers arrival alerts as the walker approaches each landmark (`evaluateProximityGeofences`), logging discoveries in the Geofence Push Notification Log.
 - **Web Vibration API Tactile Haptics**: Fires distinct vibration patterns for landmark arrival, badge unlocks, and proximity alerts, accompanied by a live telemetry indicator strip.
 
-### 4. Spatial Audio Guide, Speech Visualizer & District Soundscape
+### 5. Spatial Audio Guide, Speech Visualizer & District Soundscape
 - **Web Speech API Narration (`SpeechAudioVisualizer`)**: Reads landmark histories and individual AR facts aloud at `0.9x`, `1.0x`, or `1.2x` pace with pause/resume, live word-level transcript highlighting, a real-time phonetic canvas visualizer, and Web Audio HRTF 3D spatial panning relative to user GPS vs. landmark GPS.
 - **Dynamic District Ambient Soundscape (`DistrictAmbientSoundscape`)**: Procedural Web Audio API soundscapes that adapt dynamically to the active landmark's district (`City`, `Harbor`, `Industrial`).
 
-### 5. Landmark Spotlight: Climate Chart, Arrival Quiz & Highlight Reel
+### 6. Landmark Spotlight: 3-Day Weather Forecast, Climate Chart, Arrival Quiz & Highlight Reel
+- **3-Day Landmark Weather Forecast (`LandmarkWeatherForecast`)**: Integrated into the Landmark Details Spotlight, displaying a 3-day high/low temperature (`°F / °C` unit switcher), precipitation probability, wind speed, and WMO condition outlook tailored to each landmark's exact coordinates and Cleveland micro-climate (Lake Erie shoreline vs. Downtown heat-island core vs. Cuyahoga Valley).
 - **D3 Historical Climate & Best-Time Chart (`ClevelandClimateChart`)**: D3.js hourly temperature, comfort, and crowd curve highlighting the optimal times of day to visit each Cleveland landmark.
 - **3-Question Historical Arrival Quiz (`LandmarkQuizModal`)**: Interactive arrival quiz awarding bonus progress (`+30%` max per landmark) toward district Passport Badges.
 - **30-Second Highlight Reel (`LandmarkHighlightReel`)**: Animated canvas-rendered 30-second landmark spotlight reel with historical milestones, architectural framing, and play/pause/scrub controls.
 - **Live Cleveland Weather Widget (`ClevelandWeatherWidget`)**: Fetches live Open-Meteo conditions and a 4-hour walking forecast with tailored pedestrian advisories.
 
-### 6. Offline District Packs, ViroReact AR Export & Explorer Passport
+### 7. Offline District Packs, ViroReact AR Export & Explorer Passport
 - **Offline District Manager (`OfflineDistrictManager`)**: Download/remove offline district bundles (`Downtown Core`, `Lakefront Harbor`, `Cuyahoga & Ohio City`) with MB coverage tracking and a live **ViroReact JSX (`ViroARSceneNavigator` / `ViroNode`)** code generator for React Native mobile AR export.
 - **Tourist Profile, Badges & Postcard Studio (`TouristProfileAndShare`)**: Persistent explorer profile, district digital achievement stickers, custom field notes, favorites management, and a community discovery postcard feed.
 
@@ -105,26 +113,28 @@
 ├── .env.example                        # Environment variable template
 └── src
     ├── main.tsx                        # React root mount & Maps quota/billing error listeners
-    ├── App.tsx                         # Global state, localStorage persistence, navigation, telemetry
+    ├── App.tsx                         # Global state, responsive layout, Walk Telemetry modal, No Modals toggle, localStorage
     ├── index.css                       # Global Tailwind CSS v4 import & base styles
     ├── assets/images/                  # Local landmark & texture imagery
     ├── data
     │   └── clevelandLandmarks.ts       # 6 landmarks, 13 AR nodes, offline packs, badges, quizzes
     ├── utils
-    │   ├── tourLogic.ts                # Geodesic math, geofences, badges, weather, compass, Web Mercator z16 tile snapshots, live-location URLs
+    │   ├── tourLogic.ts                # Geodesic math, geofences, badges, weather, 3-day outlook, AR breadcrumbs, Web Mercator z16 snapshots, modal & model visibility helpers
     │   └── tourLogic.test.ts           # Unit test suite (Node test runner via tsx)
     └── components
-        ├── Cleveland3DViewport.tsx     # Three.js + Google Map3D viewport, .ar-lens-controls, AR & live-location modals
+        ├── Cleveland3DViewport.tsx     # Three.js + Google Map3D viewport, AR breadcrumbs, .ar-lens-controls, AR & live-location modals
         ├── ClevelandWalkingMap.tsx     # Google Maps 2D/3D, Places, Routes, 360° Vista, Offline Vector Map
         ├── ClevelandClimateChart.tsx   # D3 historical climate & best-time-to-visit visualization
         ├── ClevelandWeatherWidget.tsx  # Live Open-Meteo Cleveland weather & walking advisory
         ├── DistrictAmbientSoundscape.tsx # Dynamic Web Audio district soundscape generator
         ├── LandmarkHighlightReel.tsx   # 30-second animated canvas landmark highlight reel
         ├── LandmarkQuizModal.tsx       # 3-question arrival quiz awarding badge progress
+        ├── LandmarkWeatherForecast.tsx # 3-day landmark-specific high/low weather outlook in Landmark Details Spotlight
         ├── OfflineDistrictManager.tsx  # Offline district pack downloader & ViroReact JSX exporter
         ├── OfflineDistrictSnapshot.tsx # Static stored-tile z16 district map snapshot for Walking Guide Offline Mode
         ├── SpeechAudioVisualizer.tsx   # Phonetic audio visualizer & HRTF 3D spatial speech audio
-        └── TouristProfileAndShare.tsx  # Passport badges, favorites, field notes & Postcard Studio
+        ├── TouristProfileAndShare.tsx  # Passport badges, favorites, field notes & Postcard Studio
+        └── UiModalTogglesMenu.tsx      # Hamburger menu registry for UI modals, AR overlays, Close Modals & No Modals
 ```
 
 ---
@@ -175,7 +185,7 @@ See `.env.example` for all supported variables:
 | `npm run preview` | Previews the production `dist/` build locally |
 | `npm run lint` | Runs strict TypeScript type-checking (`tsc --noEmit`) |
 | `npm run clean` | Removes `dist/` and temporary build artifacts |
-| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 29-test unit suite covering geospatial math, geofences, badges, weather parsing, 3D compass alignment, quizzes, live-location share links, and offline `z16` district map snapshots |
+| `npx tsx --test src/utils/tourLogic.test.ts` | Executes the 35-test unit suite covering geospatial math, geofences, badges, weather forecasts, 3D compass alignment, AR breadcrumbs, quizzes, live-location links, UI modal/model visibility helpers, and offline `z16` district snapshots |
 
 ---
 

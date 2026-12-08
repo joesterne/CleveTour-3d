@@ -36,6 +36,8 @@ import {
   computeNextLandmarkCompassState,
   getDistrictSoundscapeProfile,
   createDefaultModelVisibility,
+  createClearedModelVisibility,
+  areAllModelsHidden,
   countVisibleLandmarkModels,
   buildTemporaryLiveLocationShareLink,
   parseTemporaryLiveLocationShareParams,
@@ -1042,6 +1044,20 @@ test('summarizeUiModalStates counts open UI modals and active overlays accuratel
   assert.equal(openAndClean.activeModalCount, 4);
   assert.equal(openAndClean.hasAnyOpenModal, true);
   assert.equal(openAndClean.activeOverlayCount, 0);
+});
+
+test('createClearedModelVisibility hides all 3D landmarks, trail, and trees and areAllModelsHidden detects cleared state', () => {
+  const defaults = createDefaultModelVisibility(CLEVELAND_LANDMARKS);
+  assert.equal(areAllModelsHidden(CLEVELAND_LANDMARKS, defaults), false);
+
+  const cleared = createClearedModelVisibility(CLEVELAND_LANDMARKS);
+  assert.equal(areAllModelsHidden(CLEVELAND_LANDMARKS, cleared), true);
+  assert.equal(countVisibleLandmarkModels(CLEVELAND_LANDMARKS, cleared).visibleCount, 0);
+  assert.equal(cleared['walking-trail'], false);
+  assert.equal(cleared['city-trees'], false);
+
+  const partiallyRestored = { ...cleared, 'terminal-tower': true };
+  assert.equal(areAllModelsHidden(CLEVELAND_LANDMARKS, partiallyRestored), false);
 });
 
 

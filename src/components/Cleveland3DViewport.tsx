@@ -114,6 +114,8 @@ interface Cleveland3DViewportProps {
   cleanMode?: boolean;
   onChangeCleanMode?: (clean: boolean) => void;
   gyroCompassVisible?: boolean;
+  modelVisibility?: Record<string, boolean>;
+  onChangeModelVisibility?: (vis: Record<string, boolean>) => void;
 }
 
 const hasWebGL2Support = (() => {
@@ -271,6 +273,8 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   cleanMode: cleanModeProp,
   onChangeCleanMode,
   gyroCompassVisible = true,
+  modelVisibility: modelVisibilityProp,
+  onChangeModelVisibility,
 }) => {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -342,9 +346,26 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
   const [finishMode, setFinishMode] = useState<'REALISTIC' | 'ARCHITECTURAL_CLAY' | 'BLUEPRINT'>('REALISTIC');
 
   // Per-Model 3D Visibility Toggles (all 6 landmarks + walking trail + skyline trees)
-  const [modelVisibility, setModelVisibility] = useState<Record<string, boolean>>(() =>
-    createDefaultModelVisibility(landmarks)
+  const [internalModelVisibility, setInternalModelVisibility] = useState<
+    Record<string, boolean>
+  >(() => createDefaultModelVisibility(landmarks));
+  const modelVisibility = modelVisibilityProp ?? internalModelVisibility;
+  const modelVisibilityRef = useRef<Record<string, boolean>>(modelVisibility);
+  modelVisibilityRef.current = modelVisibility;
+  const setModelVisibility = useCallback(
+    (
+      next:
+        | Record<string, boolean>
+        | ((prev: Record<string, boolean>) => Record<string, boolean>)
+    ) => {
+      const resolved =
+        typeof next === 'function' ? next(modelVisibilityRef.current) : next;
+      setInternalModelVisibility(resolved);
+      onChangeModelVisibility?.(resolved);
+    },
+    [onChangeModelVisibility]
   );
+
   const [internalVisibilityPanelOpen, setInternalVisibilityPanelOpen] =
     useState<boolean>(false);
   const visibilityPanelOpen =
@@ -361,8 +382,6 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     [onChangeVisibilityPanelOpen]
   );
   const visibilityCounts = countVisibleLandmarkModels(landmarks, modelVisibility);
-  const modelVisibilityRef = useRef<Record<string, boolean>>(modelVisibility);
-  modelVisibilityRef.current = modelVisibility;
   const applyModelVisibilityRef = useRef<(vis: Record<string, boolean>) => void>(() => {});
 
   // Google Maps 3D / Google Earth Photorealistic 3D Tiles Engine State
@@ -1107,12 +1126,15 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
     liveLocationsById,
   ]);
 
-  const handleToggleModelVisibility = useCallback((modelId: string) => {
-    setModelVisibility((prev) => ({
-      ...prev,
-      [modelId]: prev[modelId] === false,
-    }));
-  }, []);
+  const handleToggleModelVisibility = useCallback(
+    (modelId: string) => {
+      setModelVisibility((prev) => ({
+        ...prev,
+        [modelId]: prev[modelId] === false,
+      }));
+    },
+    [setModelVisibility]
+  );
 
   const handleSetAllModelsVisibility = useCallback(
     (visible: boolean) => {
@@ -1126,7 +1148,7 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
         return next;
       });
     },
-    [landmarks]
+    [landmarks, setModelVisibility]
   );
 
   // Keyboard shortcuts: 'Escape' closes active modal/dialog/clean mode, 'h' toggles bottom dock, 'c' toggles clean mode
@@ -2572,18 +2594,35 @@ export const Cleveland3DViewport: React.FC<Cleveland3DViewportProps> = ({
           </div>
         )}
 
-        {/* Minimal Exit Clean Mode Button (Only shown when UI is hidden in Clean Mode) */}
+        {/* Minimal Exit Clean Mode / Restore Models Controls (Shown when UI is hidden in Clean Mode) */}
         {cleanMode && (
-          <button
-            type="button"
-            onClick={() => setCleanMode(false)}
-            data-testid="exit-clean-mode-btn"
-            aria-label="Exit Clean Mode and restore AR controls"
-            className="absolute top-3 right-3 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-xs font-medium text-slate-100 backdrop-blur-sm shadow-lg cursor-pointer transition-colors"
-          >
-            <Minimize2 className="w-3.5 h-3.5 text-amber-400" />
-            <span>Exit Clean Mode (C)</span>
-          </button>
+          <div className="absolute top-3 right-3 z-30 flex items-center gap-2">
+            {visibilityCounts.visibleCount === 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleSetAllModelsVisibility(true);
+                  setCleanMode(false);
+                }}
+                data-testid="restore-models-clean-mode-btn"
+                aria-label="Restore cleared 3D models and HUD overlays"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/90 hover:bg-amber-400 border border-amber-300/60 text-xs font-semibold text-slate-950 shadow-lg cursor-pointer transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Restore Models</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCleanMode(false)}
+              data-testid="exit-clean-mode-btn"
+              aria-label="Exit Clean Mode and restore AR controls"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950/65 hover:bg-slate-900/90 border border-white/20 text-xs font-medium text-slate-100 backdrop-blur-sm shadow-lg cursor-pointer transition-colors"
+            >
+              <Minimize2 className="w-3.5 h-3.5 text-amber-400" />
+              <span>Exit Clean Mode (C)</span>
+            </button>
+          </div>
         )}
 
         {/* Actual Google Maps 3D / Google Earth Photorealistic 3D Tiles Layer (<gmp-map-3d>) */}

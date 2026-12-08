@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Compass,
   Eye,
+  EyeOff,
   FileText,
   Footprints,
   HelpCircle,
@@ -42,6 +43,8 @@ export interface UiModalTogglesMenuProps {
   cleanMode: boolean;
   onToggleCleanMode: () => void;
   onCloseAllModals: () => void;
+  noModalsActive?: boolean;
+  onToggleNoModals?: () => void;
 }
 
 interface ToggleRowProps {
@@ -144,6 +147,8 @@ export const UiModalTogglesMenu: React.FC<UiModalTogglesMenuProps> = ({
   cleanMode,
   onToggleCleanMode,
   onCloseAllModals,
+  noModalsActive = false,
+  onToggleNoModals,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -400,17 +405,36 @@ export const UiModalTogglesMenu: React.FC<UiModalTogglesMenuProps> = ({
             </div>
           </div>
 
-          {/* Footer Action */}
+          {/* Footer Actions */}
           <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={onCloseAllModals}
               disabled={!summary.hasAnyOpenModal}
               data-testid="hamburger-close-all-modals-btn"
-              className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:pointer-events-none text-slate-200 border border-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+              className="flex-1 py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:pointer-events-none text-slate-200 border border-slate-700 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
-              Close All Modals ({summary.activeModalCount})
+              Close Modals ({summary.activeModalCount})
             </button>
+            {onToggleNoModals && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!noModalsActive) setMenuOpen(false);
+                  onToggleNoModals();
+                }}
+                aria-pressed={noModalsActive}
+                data-testid="hamburger-no-modals-btn"
+                className={`flex-1 py-2 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  noModalsActive
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 hover:bg-amber-400'
+                    : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-500/50'
+                }`}
+              >
+                <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                <span>{noModalsActive ? 'Restore All' : 'No Modals'}</span>
+              </button>
+            )}
           </div>
         </div>
       )}

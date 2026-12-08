@@ -2309,6 +2309,36 @@ export function countVisibleLandmarkModels(
   return { visibleCount, totalCount };
 }
 
+/**
+ * Returns a visibility map with every 3D landmark model, walking trail,
+ * and skyline context tree set to hidden (`false`).
+ */
+export function createClearedModelVisibility(
+  landmarks: LandmarkBlueprint[]
+): Record<string, boolean> {
+  const vis: Record<string, boolean> = {
+    'walking-trail': false,
+    'city-trees': false,
+  };
+  landmarks.forEach((lm) => {
+    vis[lm.id] = false;
+  });
+  return vis;
+}
+
+/**
+ * Returns true when every landmark 3D model, walking trail, and skyline tree is hidden.
+ */
+export function areAllModelsHidden(
+  landmarks: LandmarkBlueprint[],
+  visibility: Record<string, boolean>
+): boolean {
+  if (visibility['walking-trail'] !== false || visibility['city-trees'] !== false) {
+    return false;
+  }
+  return landmarks.every((lm) => visibility[lm.id] === false);
+}
+
 export interface TemporaryLiveLocationShareLink {
   url: string;
   landmarkId: string;
